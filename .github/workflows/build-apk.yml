@@ -2,9 +2,6 @@ name: Build Android APK & AAB
 
 on:
   push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
@@ -25,26 +22,55 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required Android SDK 36.1 & accept licenses
+        run: |
+          set +o pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found in $SDK_DIR"
+            exit 1
+          fi
+          chmod +x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "platforms;android-36" "build-tools;36.0.0"
+
       - name: Decode debug keystore
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
           fi
 
-      - name: Accept Android SDK licenses
-        run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -n "$SDK_DIR" ] && [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          fi
-
-      - name: Set up Gradle
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
+      - name: Verify Gradle CLI
+        run: |
+          if ! command -v gradle >/dev/null 2>&1; then
+            echo "Gradle CLI not found on PATH; downloading Gradle 9.3.1..."
+            curl -sSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+            unzip -q /tmp/gradle.zip -d /opt
+            echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Run Unit Tests
+        run: |
+          gradle :app:testDebugUnitTest --tests com.example.ExampleUnitTest \
+            --no-daemon --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2
+
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          gradle :app:assembleDebug \
+            --no-daemon --no-configuration-cache --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2
 
       - name: Verify Debug APK
         run: |
@@ -60,7 +86,10 @@ jobs:
         run: |
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
-            KEYSTORE_PATH="$PWD/my-upload-key.jks" gradle :app:bundleRelease --no-daemon --stacktrace
+            KEYSTORE_PATH="$PWD/my-upload-key.jks" gradle :app:bundleRelease \
+              --no-daemon --no-configuration-cache --stacktrace \
+              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+              -Dorg.gradle.workers.max=2
             rm -f my-upload-key.jks
           else
             echo "Release keystore secrets not set; skipping signed release AAB."
@@ -80,20 +109,19 @@ jobs:
           name: AyamSuperShop-release-aab
           path: app/build/outputs/bundle/release/app-release.aab
 
-      - name: Publish APK to GitHub Release (direct mobile download)
-        continue-on-error: true
+      - name: Publish APK to GitHub Release (when token has write permission)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="latest-apk"
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release upload "$TAG" "$APK_PATH" --clobber || echo "Release upload skipped due to token permissions; download APK from Actions Artifacts above."
           else
             gh release create "$TAG" "$APK_PATH" \
               --title "Ayam Super Shop - Latest APK" \
-              --notes "Automated debug APK build from commit ${{ github.sha }}"
+              --notes "Automated debug APK build from commit ${{ github.sha }}" || echo "Release creation skipped due to token permissions; download APK from Actions Artifacts above."
           fi
           if [ -f "app/build/outputs/bundle/release/app-release.aab" ]; then
-            gh release upload "$TAG" "app/build/outputs/bundle/release/app-release.aab" --clobber
+            gh release upload "$TAG" "app/build/outputs/bundle/release/app-release.aab" --clobber || true
           fi
