@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
             )
         )
         setContent {
-            AyamSuperShopTheme(darkTheme = false) {
+            AyamSuperShopTheme {
                 AppNavigation()
             }
         }

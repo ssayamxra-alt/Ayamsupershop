@@ -26,29 +26,6 @@ val SlateOnSurfaceVariant = Color(0xFF43554E)
 val BorderOutline = Color(0xFFC7D5CE)
 val SubtleOutlineVariant = Color(0xFFE0E9E4)
 
-// Dark Palette
-val DarkEmeraldPrimary = Color(0xFF53D6AC)
-val DarkEmeraldOnPrimary = Color(0xFF003828)
-val DarkEmeraldContainer = Color(0xFF064D39)
-val DarkEmeraldOnContainer = Color(0xFFD2F3E5)
-
-val DarkSaffronSecondary = Color(0xFFFFB963)
-val DarkSaffronOnSecondary = Color(0xFF472500)
-val DarkSaffronContainer = Color(0xFF663800)
-val DarkSaffronOnContainer = Color(0xFFFFECD2)
-
-val DarkCobaltTertiary = Color(0xFF9EC2FF)
-val DarkCobaltOnTertiary = Color(0xFF00306B)
-val DarkCobaltContainer = Color(0xFF0D4288)
-val DarkCobaltOnContainer = Color(0xFFD9E7FF)
-
-val NightBackground = Color(0xFF0D1512)
-val NightSurface = Color(0xFF131E1A)
-val NightSurfaceVariant = Color(0xFF1E2D27)
-val NightOnBackground = Color(0xFFE6EFEA)
-val NightOnSurfaceVariant = Color(0xFFB5C7BE)
-val NightOutline = Color(0xFF364941)
-
 // Semantic Status Colors
 val StatusSuccessBg = Color(0xFFDCFCE7)
 val StatusSuccessText = Color(0xFF14532D)
