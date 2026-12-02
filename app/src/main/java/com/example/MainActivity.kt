@@ -1,0 +1,408 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.local.PreferencesManager
+import com.example.data.model.AppLang
+import com.example.data.model.BookingStatus
+import com.example.data.model.PaymentMode
+import com.example.data.model.UserEntity
+import com.example.data.model.UserRole
+import com.example.data.repository.ErpRepository
+import com.example.ui.components.AssignmentNotificationDialog
+import com.example.ui.components.InvoiceDetailModal
+import com.example.ui.screens.admin.AdminPortalScreen
+import com.example.ui.screens.auth.AuthPortalScreen
+import com.example.ui.screens.auth.CloudAuthScreen
+import com.example.ui.screens.auth.signOutCloudSession
+import com.example.ui.screens.customer.CustomerPortalScreen
+import com.example.ui.screens.staff.StaffPortalScreen
+import com.example.ui.screens.staff.TechnicianPortalScreen
+import com.example.ui.theme.AyamSuperShopTheme
+import com.example.ui.viewmodel.MainViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
+
+internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    val listener = FirebaseAuth.AuthStateListener { auth ->
+        trySend(auth.currentUser)
+    }
+    addAuthStateListener(listener)
+    awaitClose { removeAuthStateListener(listener) }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            AyamSuperShopTheme {
+                AppNavigation()
+            }
+        }
+    }
+}
+
+@Composable
+fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { PreferencesManager(context.applicationContext) }
+    val appLang by prefs.languageFlow.collectAsStateWithLifecycle(initialValue = AppLang.EN)
+    var authRefreshTick by remember { mutableIntStateOf(0) }
+    val firebaseUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    val user = remember(firebaseUser, authRefreshTick) { firebaseUser ?: auth.currentUser }
+    if (user == null) {
+        CloudAuthScreen(
+            lang = appLang,
+            onToggleLang = {
+                scope.launch { prefs.setLanguage(appLang.toggle()) }
+            },
+            onAuthSuccess = { authRefreshTick++ }
+        )
+    } else {
+        key(user.uid) {
+            AyamAppRoot(cloudUid = user.uid)
+        }
+    }
+}
+
+@Composable
+fun AyamAppRoot(cloudUid: String) {
+    val vm: MainViewModel = viewModel(
+        key = cloudUid,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                val prefs = PreferencesManager(app)
+                MainViewModel(
+                    repo = ErpRepository(db = db, prefs = prefs),
+                    currentUserId = cloudUid
+                )
+            }
+        }
+    )
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val isSessionReady by vm.isSessionReady.collectAsStateWithLifecycle()
+    val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
+    val currentUser by vm.currentUser.collectAsStateWithLifecycle()
+    val lang by vm.language.collectAsStateWithLifecycle()
+    val gstNumber by vm.gstNumber.collectAsStateWithLifecycle()
+    val loginOtpSession by vm.loginOtpSession.collectAsStateWithLifecycle()
+    val regOtpSession by vm.regOtpSession.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        vm.snackbarMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    if (!isSessionReady) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthPortalScreen(
+            lang = lang,
+            gstNumber = gstNumber,
+            loginOtpSession = loginOtpSession,
+            regOtpSession = regOtpSession,
+            snackbarHostState = snackbarHostState,
+            cloudSyncError = cloudSyncError,
+            onDisconnectCloud = {
+                vm.logout()
+                signOutCloudSession(CredentialManager.create(context), scope)
+            },
+            onToggleLang = vm::toggleLanguage,
+            onRequestLoginOtp = vm::requestLoginOtp,
+            onVerifyLoginOtp = vm::verifyLoginOtp,
+            onResetLoginOtp = vm::resetLoginOtp,
+            onRequestRegOtp = vm::requestRegistrationOtp,
+            onCompleteRegistration = { name, mob, addr, role, otp ->
+                vm.completeRegistration(name, mob, addr, role, otp, autoSignIn = true)
+            }
+        )
+    } else {
+        SignedInPortalContent(
+            vm = vm,
+            user = user,
+            lang = lang,
+            gstNumber = gstNumber,
+            snackbarHostState = snackbarHostState
+        )
+    }
+}
+
+@Composable
+private fun SignedInPortalContent(
+    vm: MainViewModel,
+    user: UserEntity,
+    lang: AppLang,
+    gstNumber: String,
+    snackbarHostState: SnackbarHostState
+) {
+    val context = LocalContext.current
+
+    val bankConfig by vm.bankConfig.collectAsStateWithLifecycle()
+    val printSettings by vm.printSettings.collectAsStateWithLifecycle()
+    val isVaultUnlocked by vm.isVaultUnlocked.collectAsStateWithLifecycle()
+
+    val users by vm.users.collectAsStateWithLifecycle()
+    val inventory by vm.inventory.collectAsStateWithLifecycle()
+    val transactions by vm.transactions.collectAsStateWithLifecycle()
+    val deliveries by vm.homeDeliveries.collectAsStateWithLifecycle()
+    val bookings by vm.serviceBookings.collectAsStateWithLifecycle()
+    val farmerListings by vm.farmerListings.collectAsStateWithLifecycle()
+    val amcContracts by vm.amcContracts.collectAsStateWithLifecycle()
+    val hardwareDevices by vm.hardwareDevices.collectAsStateWithLifecycle()
+    val vaultLedger by vm.vaultLedger.collectAsStateWithLifecycle()
+    val bankAccounts by vm.bankAccounts.collectAsStateWithLifecycle()
+
+    val liveScaleGrams by vm.liveScaleGrams.collectAsStateWithLifecycle()
+    val hasConnectedScale by vm.hasConnectedScale.collectAsStateWithLifecycle()
+    val posCart by vm.posCart.collectAsStateWithLifecycle()
+    val posType by vm.posTransactionType.collectAsStateWithLifecycle()
+    val posParty by vm.posParty.collectAsStateWithLifecycle()
+    val posGstEnabled by vm.posGstEnabled.collectAsStateWithLifecycle()
+    val posGstRatePercent by vm.posGstRatePercent.collectAsStateWithLifecycle()
+    val posPartyGstin by vm.posPartyGstin.collectAsStateWithLifecycle()
+
+    val shopCart by vm.shopCart.collectAsStateWithLifecycle()
+    val farmerSellCart by vm.farmerSellCart.collectAsStateWithLifecycle()
+
+    val activeInvoiceModal by vm.activeInvoiceModal.collectAsStateWithLifecycle()
+    val showPostBillActions by vm.showPostBillActions.collectAsStateWithLifecycle()
+    val navigateToHistoryTrigger by vm.navigateToHistoryTrigger.collectAsStateWithLifecycle()
+    val assignmentAlert by vm.assignmentAlert.collectAsStateWithLifecycle()
+
+    when (user.role) {
+        UserRole.ADMIN -> AdminPortalScreen(
+            lang = lang,
+            currentUser = user,
+            gstNumber = gstNumber,
+            users = users,
+            inventory = inventory,
+            transactions = transactions,
+            deliveries = deliveries,
+            bookings = bookings,
+            farmerListings = farmerListings,
+            amcContracts = amcContracts,
+            hardwareDevices = hardwareDevices,
+            printSettings = printSettings,
+            bankConfig = bankConfig,
+            bankAccounts = bankAccounts,
+            isVaultUnlocked = isVaultUnlocked,
+            vaultLedger = vaultLedger,
+            snackbarHostState = snackbarHostState,
+            onToggleLang = vm::toggleLanguage,
+            onLogout = vm::logout,
+            onSaveGst = vm::updateGstNumber,
+            onSaveInventoryItem = vm::saveInventoryItem,
+            onDeleteInventoryItem = vm::deleteInventoryItem,
+            onPrintItemBarcode = { item, copies -> vm.printInventoryBarcodes(context, item, copies) },
+            onUpdateDelivery = vm::updateHomeDeliveryStatus,
+            onDeleteDelivery = vm::deleteHomeDelivery,
+            onAssignBooking = vm::assignBookingToMember,
+            onAssignColdStoragePool = vm::assignColdStoragePool,
+            onUpdateBooking = vm::updateServiceBooking,
+            onDeleteBooking = vm::deleteServiceBooking,
+            onSaveUser = vm::adminSaveUser,
+            onDeleteUser = vm::adminDeleteUser,
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) },
+            onDeleteInvoice = vm::deleteTransaction,
+            onApproveFarmerListing = vm::approveAndBuyFarmerListing,
+            onDenyFarmerListing = vm::denyAndDeleteFarmerListing,
+            onRecordVendorPurchase = vm::recordVendorPurchase,
+            onSaveAmc = vm::saveAmcContract,
+            onDeleteAmc = vm::deleteAmcContract,
+            onSaveHardware = vm::saveHardwareDevice,
+            onToggleHardware = { dev -> vm.toggleHardwareConnection(context, dev) },
+            onDeleteHardware = vm::deleteHardwareDevice,
+            onSavePrintSettings = vm::savePrintSettings,
+            onSetupVaultPin = vm::setupVaultPin,
+            onUnlockVaultPin = vm::unlockVaultWithPin,
+            onLockVault = vm::lockVault,
+            onSaveBankAccount = vm::saveBankAccount,
+            onSetPrimaryBankAccount = vm::setPrimaryBankAccount,
+            onDeleteBankAccount = vm::deleteBankAccount,
+            onUpdateVaultEntry = vm::updateVaultEntry,
+            onDeleteVaultEntry = vm::deleteVaultEntry
+        )
+
+        UserRole.STAFF -> StaffPortalScreen(
+            lang = lang,
+            currentUser = user,
+            gstNumber = gstNumber,
+            users = users,
+            inventory = inventory,
+            transactions = transactions,
+            deliveries = deliveries,
+            bookings = bookings,
+            farmerListings = farmerListings,
+            liveScaleGrams = liveScaleGrams,
+            hasConnectedScale = hasConnectedScale,
+            posCart = posCart,
+            posType = posType,
+            posParty = posParty,
+            posGstEnabled = posGstEnabled,
+            posGstRatePercent = posGstRatePercent,
+            posPartyGstin = posPartyGstin,
+            snackbarHostState = snackbarHostState,
+            navigateToHistoryTrigger = navigateToHistoryTrigger,
+            onToggleLang = vm::toggleLanguage,
+            onLogout = vm::logout,
+            onSetScalePower = vm::setLiveScalePower,
+            onSetScaleGrams = vm::setLiveScaleGrams,
+            onSetPosType = vm::setPosTransactionType,
+            onSetPosParty = vm::setPosParty,
+            onSetPosGstEnabled = vm::setPosGstEnabled,
+            onSetPosGstRatePercent = vm::setPosGstRatePercent,
+            onSetPosPartyGstin = vm::setPosPartyGstin,
+            onQuickRegisterParty = vm::quickRegisterWalkInParty,
+            onAddPosItem = vm::addItemToPosCart,
+            onUpdatePosLine = vm::updatePosCartLine,
+            onRemovePosLine = vm::removePosCartLine,
+            onCheckoutPos = vm::checkoutPosCart,
+            onDirectPosInvoiceAction = { pm, notes, action, onCleared ->
+                vm.checkoutPosCartWithAction(context, pm, notes, action, onCleared)
+            },
+            onUpdateDelivery = { del, status -> vm.updateHomeDeliveryStatus(del, status, null) },
+            onCompleteDeliveryPayment = vm::completeHomeDeliveryPayment,
+            onUpdateBooking = vm::updateServiceBooking,
+            onCompleteServiceJobPayment = vm::completeServiceJobPayment,
+            onApproveFarmerListing = vm::approveAndBuyFarmerListing,
+            onCreateBooking = vm::createBooking,
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = true) }
+        )
+
+        UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER -> TechnicianPortalScreen(
+            lang = lang,
+            currentUser = user,
+            users = users,
+            inventory = inventory,
+            deliveries = deliveries,
+            bookings = bookings,
+            transactions = transactions,
+            snackbarHostState = snackbarHostState,
+            navigateToHistoryTrigger = navigateToHistoryTrigger,
+            onToggleLang = vm::toggleLanguage,
+            onLogout = vm::logout,
+            onUpdateDelivery = { del, status -> vm.updateHomeDeliveryStatus(del, status, null) },
+            onCompleteDeliveryPayment = vm::completeHomeDeliveryPayment,
+            onUpdateBooking = vm::updateServiceBooking,
+            onCompleteJobPayment = vm::completeServiceJobPayment,
+            onPlaceShopOrder = vm::checkoutShopCart,
+            onAddShopCart = { item, unit -> vm.addToShopCart(item, 1.0, unit) },
+            onAddManualShopItem = vm::addManualToShopCart,
+            onSubmitProduceSell = { list ->
+                list.forEach { vm.addToFarmerSellCart(it) }
+                vm.submitFarmerSellCart(false, PaymentMode.CASH)
+            },
+            onCreateBooking = vm::createBooking,
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) }
+        )
+
+        UserRole.CUSTOMER, UserRole.FARMER, UserRole.VENDOR -> CustomerPortalScreen(
+            lang = lang,
+            currentUser = user,
+            gstNumber = gstNumber,
+            inventory = inventory,
+            shopCart = shopCart,
+            farmerSellCart = farmerSellCart,
+            deliveries = deliveries,
+            farmerListings = farmerListings,
+            bookings = bookings,
+            transactions = transactions,
+            snackbarHostState = snackbarHostState,
+            navigateToHistoryTrigger = navigateToHistoryTrigger,
+            onToggleLang = vm::toggleLanguage,
+            onLogout = vm::logout,
+            onAddShopItem = { item, unit -> vm.addToShopCart(item, 1.0, unit) },
+            onAddManualShopItem = vm::addManualToShopCart,
+            onUpdateShopItem = vm::updateShopCartItem,
+            onRemoveShopItem = vm::removeShopCartItem,
+            onCheckoutShop = vm::checkoutShopCart,
+            onDirectShopInvoiceAction = { addr, pm, isHome, action ->
+                vm.checkoutShopCartWithAction(context, addr, pm, isHome, action)
+            },
+            onAddFarmerSellItem = vm::addToFarmerSellCart,
+            onUpdateFarmerSellItem = vm::updateFarmerSellCartItem,
+            onRemoveFarmerSellItem = vm::removeFarmerSellCartItem,
+            onSubmitFarmerSellCart = vm::submitFarmerSellCart,
+            onCreateBooking = vm::createBooking,
+            onCancelBooking = { b -> vm.updateServiceBooking(b.copy(statusName = BookingStatus.CANCELLED.name)) },
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) }
+        )
+    }
+
+    activeInvoiceModal?.let { tx ->
+        InvoiceDetailModal(
+            tx = tx,
+            gstNumber = gstNumber,
+            lang = lang,
+            showDualActions = showPostBillActions,
+            printSettings = printSettings,
+            onDismiss = vm::closeInvoiceModal,
+            onPrintBill = { vm.printBill(context, tx) },
+            onPrintBarcodes = { vm.printBarcodeLabels(context, tx) },
+            onSavePdf = { vm.saveAndSharePdf(context, tx) },
+            onSendWhatsApp = { vm.sendInvoiceViaWhatsApp(context, tx) },
+            onDeleteInvoice = if (user.role == UserRole.ADMIN) {
+                { vm.deleteTransaction(tx.invoiceNo) }
+            } else {
+                null
+            }
+        )
+    }
+
+    assignmentAlert?.let { payload ->
+        AssignmentNotificationDialog(
+            payload = payload,
+            lang = lang,
+            onDismiss = vm::dismissAssignmentAlert
+        )
+    }
+}

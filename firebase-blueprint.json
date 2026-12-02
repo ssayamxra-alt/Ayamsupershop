@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Store GSTIN, bank vault configuration, and PIN hash settings.",
+      "type": "object",
+      "properties": {
+        "gstNumber": { "type": "string", "description": "Store GST Registration Number" },
+        "pinSet": { "type": "boolean", "description": "Whether Financial Vault PIN is configured" },
+        "vaultPinHash": { "type": "string", "description": "SHA-256 hash of 4-digit Financial Vault PIN" },
+        "accountNumber": { "type": "string", "description": "Settlement Bank Account Number" },
+        "accountHolderName": { "type": "string", "description": "Settlement Bank Account Holder Name" },
+        "ifscCode": { "type": "string", "description": "Settlement Bank IFSC Code" },
+        "linkedMobile": { "type": "string", "description": "Linked Bank Mobile Number" },
+        "billPrinterId": { "type": "string", "description": "Configured Bill Print Machine Device ID" },
+        "billPrinterName": { "type": "string", "description": "Configured Bill Print Machine Display Name" },
+        "billPageSizeName": { "type": "string", "description": "Saved Bill Print Page Size enum name" },
+        "barcodePrinterId": { "type": "string", "description": "Configured Barcode Print Machine Device ID" },
+        "barcodePrinterName": { "type": "string", "description": "Configured Barcode Print Machine Display Name" },
+        "barcodePageSizeName": { "type": "string", "description": "Saved Barcode Print Page Size enum name" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["gstNumber", "pinSet", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered person/party profile (Admin, Staff, Technician, Mechanic, Customer, Farmer, Vendor).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "mobile": { "type": "string" },
+        "address": { "type": "string" },
+        "email": { "type": "string" },
+        "roleName": { "type": "string", "enum": ["ADMIN", "STAFF", "TECHNICIAN", "MECHANIC", "DRIVER", "CUSTOMER", "FARMER", "VENDOR"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "mobile", "address", "roleName", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Unified Joint Common Inventory item for retail, grains, produce, electronics, spare parts, and general items.",
+      "type": "object",
+      "properties": {
+        "barcode": { "type": "string" },
+        "nameEn": { "type": "string" },
+        "nameHi": { "type": "string" },
+        "categoryName": { "type": "string", "enum": ["GROCERY", "GRAINS", "VEGETABLES", "FRUITS", "ELECTRONIC_ELECTRICAL", "SPARE_PARTS", "GENERAL_ITEMS", "LIQUIDS", "AGRI_INPUTS", "SERVICE_CHARGE"] },
+        "unitName": { "type": "string", "enum": ["GRAM", "KILOGRAMS", "QUINTAL", "ML", "LTR", "METRE", "KILOMETRES", "PKT", "PCS", "SET", "QTY", "HALF_DOZEN", "DOZEN", "NO", "BUNDLE"] },
+        "sellingPrice": { "type": "number" },
+        "buyingRate": { "type": "number" },
+        "buyingFromSourceName": { "type": "string", "enum": ["VENDOR", "FARMER", "CUSTOMER"] },
+        "buyingFromPartyName": { "type": "string" },
+        "purchaseWithGst": { "type": "boolean" },
+        "purchaseGstRatePercent": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "fixedPrice": { "type": "boolean" },
+        "soldCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["barcode", "nameEn", "nameHi", "categoryName", "unitName", "sellingPrice", "buyingRate", "stockQty", "lowStockThreshold", "fixedPrice", "soldCount", "createdAt", "updatedAt"]
+    },
+    "TransactionRecord": {
+      "title": "TransactionRecord",
+      "description": "POS, grain procurement, home delivery, and service invoice record.",
+      "type": "object",
+      "properties": {
+        "typeName": { "type": "string", "enum": ["CUSTOMER_SELL", "FARMER_BUY", "VENDOR_BUY", "SERVICE_BILL", "DELIVERY_ORDER"] },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "partyMobile": { "type": "string" },
+        "partyAddress": { "type": "string" },
+        "handledById": { "type": "string" },
+        "handledByName": { "type": "string" },
+        "items": { "type": "array", "description": "Bounded list of itemized cart lines" },
+        "subtotal": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "gstEnabled": { "type": "boolean" },
+        "gstRatePercent": { "type": "number" },
+        "storeGstinSnapshot": { "type": "string" },
+        "partyGstin": { "type": "string" },
+        "paymentModeName": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["typeName", "partyId", "partyName", "partyMobile", "handledById", "handledByName", "items", "subtotal", "gstAmount", "totalAmount", "paymentModeName", "createdAt", "updatedAt"]
+    },
+    "HomeDelivery": {
+      "title": "HomeDelivery",
+      "description": "Customer grocery & retail home delivery order and live tracking status.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "paymentModeName": { "type": "string" },
+        "homeDelivery": { "type": "boolean" },
+        "statusName": { "type": "string", "enum": ["PENDING", "APPROVED_ASSIGNED", "OUT_FOR_DELIVERY", "DELIVERED", "DENIED"] },
+        "assignedStaffId": { "type": "string" },
+        "assignedStaffName": { "type": "string" },
+        "assignedStaffMobile": { "type": "string" },
+        "estimatedTime": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "customerName", "customerMobile", "deliveryAddress", "items", "totalAmount", "paymentModeName", "homeDelivery", "statusName", "createdAt", "updatedAt"]
+    },
+    "ServiceBooking": {
+      "title": "ServiceBooking",
+      "description": "Multi-service, tent house, tractor/vehicle, and cold storage booking with sequential row number.",
+      "type": "object",
+      "properties": {
+        "rowNumber": { "type": "integer" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "customerAddress": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "vehicleSubTypeName": { "type": "string" },
+        "workDetailsNo1": { "type": "string" },
+        "workDetailsNo2": { "type": "string" },
+        "preferredDate": { "type": "string" },
+        "exitDate": { "type": "string" },
+        "storageDays": { "type": "integer" },
+        "timeSlotName": { "type": "string" },
+        "homeService": { "type": "boolean" },
+        "items": { "type": "array" },
+        "estimatedAmount": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "paymentModeName": { "type": "string" },
+        "statusName": { "type": "string", "enum": ["PENDING", "APPROVED_ASSIGNED", "IN_PROGRESS", "COMPLETED", "DENIED", "CANCELLED"] },
+        "assignedMemberId": { "type": "string" },
+        "assignedMemberName": { "type": "string" },
+        "assignedMemberMobile": { "type": "string" },
+        "openColdStoragePool": { "type": "boolean" },
+        "invoiceNo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rowNumber", "customerId", "customerName", "customerMobile", "categoryName", "workDetailsNo1", "preferredDate", "timeSlotName", "homeService", "items", "estimatedAmount", "finalAmount", "paymentModeName", "statusName", "createdAt", "updatedAt"]
+    },
+    "FarmerSellListing": {
+      "title": "FarmerSellListing",
+      "description": "Farmer produce sell request awaiting Master Admin approval and inventory merge.",
+      "type": "object",
+      "properties": {
+        "farmerId": { "type": "string" },
+        "farmerName": { "type": "string" },
+        "farmerMobile": { "type": "string" },
+        "farmerAddress": { "type": "string" },
+        "items": { "type": "array" },
+        "totalAmount": { "type": "number" },
+        "takenFromHome": { "type": "boolean" },
+        "paymentModeName": { "type": "string" },
+        "statusName": { "type": "string", "enum": ["PENDING", "APPROVED_ASSIGNED", "BUY_COMPLETED", "DENIED"] },
+        "assignedStaffId": { "type": "string" },
+        "assignedStaffName": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["farmerId", "farmerName", "farmerMobile", "items", "totalAmount", "takenFromHome", "paymentModeName", "statusName", "createdAt", "updatedAt"]
+    },
+    "AmcContract": {
+      "title": "AmcContract",
+      "description": "Annual Maintenance Contract managed by Master Admin.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "equipmentOrService": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "contractValue": { "type": "number" },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "customerMobile", "equipmentOrService", "startDate", "endDate", "contractValue", "active", "createdAt", "updatedAt"]
+    },
+    "HardwareDevice": {
+      "title": "HardwareDevice",
+      "description": "Configured POS hardware device (Thermal, Barcode, Normal Paper printers, barcode scanner, digital scale).",
+      "type": "object",
+      "properties": {
+        "deviceName": { "type": "string" },
+        "hardwareTypeName": { "type": "string", "enum": ["THERMAL_PRINTER", "BARCODE_PRINTER", "NORMAL_PAPER_PRINTER", "BARCODE_SCANNER", "WEIGHING_SCALE"] },
+        "connectionInterfaceName": { "type": "string", "enum": ["BLUETOOTH", "USB_PORT", "RS232_SERIAL", "WIFI_NETWORK"] },
+        "machineSerialNumber": { "type": "string" },
+        "portOrMacAddress": { "type": "string" },
+        "statusName": { "type": "string", "enum": ["CONNECTED", "STANDBY", "DISCONNECTED"] },
+        "defaultPageSizeName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceName", "hardwareTypeName", "connectionInterfaceName", "machineSerialNumber", "portOrMacAddress", "statusName", "createdAt", "updatedAt"]
+    },
+    "VaultLedgerEntry": {
+      "title": "VaultLedgerEntry",
+      "description": "Financial vault credit/debit settlement entry.",
+      "type": "object",
+      "properties": {
+        "invoiceNo": { "type": "string" },
+        "credit": { "type": "boolean" },
+        "amount": { "type": "number" },
+        "paymentModeName": { "type": "string" },
+        "description": { "type": "string" },
+        "settledToAccount": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNo", "credit", "amount", "paymentModeName", "description", "settledToAccount", "createdAt", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Settlement bank account and UPI details stored in Admin Financial Vault.",
+      "type": "object",
+      "properties": {
+        "bankName": { "type": "string" },
+        "accountNumber": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "ifscCode": { "type": "string" },
+        "linkedMobile": { "type": "string" },
+        "upiId": { "type": "string" },
+        "primary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bankName", "accountNumber", "accountHolderName", "ifscCode", "primary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/config/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Store settings & financial vault bank/PIN configuration scoped to workspace owner."
+    },
+    "/users/{userId}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Registered store roles, customers, farmers, and vendors scoped to workspace owner."
+    },
+    "/users/{userId}/inventory_items/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Joint Common Inventory items scoped to workspace owner."
+    },
+    "/users/{userId}/transactions/{invoiceNo}": {
+      "schema": { "$ref": "#/entities/TransactionRecord" },
+      "description": "All POS, procurement, delivery, and service invoices scoped to workspace owner."
+    },
+    "/users/{userId}/home_deliveries/{orderId}": {
+      "schema": { "$ref": "#/entities/HomeDelivery" },
+      "description": "Home delivery orders scoped to workspace owner."
+    },
+    "/users/{userId}/service_bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/ServiceBooking" },
+      "description": "Service, tent, and tractor/vehicle bookings scoped to workspace owner."
+    },
+    "/users/{userId}/farmer_sell_listings/{listingId}": {
+      "schema": { "$ref": "#/entities/FarmerSellListing" },
+      "description": "Farmer produce sell listings scoped to workspace owner."
+    },
+    "/users/{userId}/amc_contracts/{contractId}": {
+      "schema": { "$ref": "#/entities/AmcContract" },
+      "description": "AMC contracts scoped to workspace owner."
+    },
+    "/users/{userId}/hardware_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/HardwareDevice" },
+      "description": "POS hardware devices scoped to workspace owner."
+    },
+    "/users/{userId}/vault_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/VaultLedgerEntry" },
+      "description": "Financial vault settlement ledger scoped to workspace owner."
+    },
+    "/users/{userId}/bank_accounts/{bankId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "Multiple settlement bank accounts & UPI IDs managed in Admin Financial Vault."
+    }
+  }
+}

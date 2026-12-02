@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Ayam Super Shop</string>
+    <string name="business_full_name">AYAM SUPER SHOP AND SERVICE CENTRE MAHULI CHAUK</string>
+    <string name="business_address">MAHULI CHAUK, PIN Code: 497225</string>
+    <string name="business_mobile">9340232886</string>
+    <string name="cd_shop_banner">Ayam Super Shop and Service Centre storefront illustration</string>
+    <string name="cd_language_toggle">Switch Language</string>
+    <string name="cd_logout">Log out</string>
+    <string name="cd_upi_qr">UPI Payment QR Code</string>
+</resources>
