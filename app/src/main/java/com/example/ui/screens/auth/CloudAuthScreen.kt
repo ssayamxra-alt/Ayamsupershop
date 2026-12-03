@@ -55,10 +55,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.whenResumed
-import com.example.R
 import com.example.data.model.AppLang
 import com.example.ui.components.AyamTopAppBar
 import com.example.ui.components.StoreHeroBannerCard
@@ -68,6 +68,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -87,6 +88,10 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+internal fun isFirebaseAvailable(context: Context): Boolean = runCatching {
+    FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+}.getOrDefault(false)
+
 @SuppressLint("DiscouragedApi")
 internal fun resolveGoogleWebClientId(context: Context): String? {
     val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
@@ -94,19 +99,54 @@ internal fun resolveGoogleWebClientId(context: Context): String? {
     return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
 }
 
+internal fun classifyGoogleSignInError(lang: AppLang, error: Throwable): String {
+    val raw = buildString {
+        append(error::class.java.simpleName)
+        error.message?.let { append(": ").append(it) }
+        error.cause?.message?.let { append(" | ").append(it) }
+    }
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("developer_error") ||
+            lower.contains("developer console") ||
+            lower.contains("10:") ||
+            lower.contains("28444") ||
+            lower.contains("cannot find a matching credential") ||
+            lower.contains("sha-1") ||
+            lower.contains("certificate") -> S.t(
+            lang,
+            "APK SHA-1 / Firebase OAuth mismatch ($raw). If built on GitHub, add DEBUG_KEYSTORE_BASE64 and GOOGLE_SERVICES_JSON secrets, or register this APK's SHA-1 in Firebase Console.",
+            "APK SHA-1 / Firebase OAuth मेल नहीं खा रहा ($raw)। GitHub से बने APK के लिए DEBUG_KEYSTORE_BASE64 और GOOGLE_SERVICES_JSON Secrets जोड़ें या इस APK का SHA-1 Firebase Console में जोड़ें।"
+        )
+
+        lower.contains("provider") || lower.contains("play services") || lower.contains("unsupported") -> S.t(
+            lang,
+            "Google Play Services Credential Manager is unavailable or outdated on this phone ($raw). Please update Google Play Services and ensure a Google account is active.",
+            "इस फ़ोन में Google Play Services उपलब्ध या अपडेट नहीं है ($raw)। कृपया Google Play Services अपडेट करें और फ़ोन में Google खाता लॉगिन रखें।"
+        )
+
+        else -> error.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: S.t(lang, "Google Sign-In failed ($raw)", "गूगल साइन-इन विफल रहा ($raw)")
+    }
+}
+
 fun attemptAutoSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    if (!isFirebaseAvailable(context)) {
+        onUnauthenticated()
+        return
+    }
     if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
         onAuthSuccess()
         return
     }
     val clientId = resolveGoogleWebClientId(context)
-    if (clientId == null) {
+    if (clientId == null || credentialManager == null) {
         onUnauthenticated()
         return
     }
@@ -119,54 +159,105 @@ fun attemptAutoSignIn(
         .addCredentialOption(googleIdOption)
         .build()
     scope.launch {
+        var succeeded = false
         try {
             val activityContext = context.findActivity() ?: context
-            val response = withTimeoutOrNull(3000L) {
+            val response = withTimeoutOrNull(1500L) {
                 credentialManager.getCredential(activityContext, request)
             }
             val cred = response?.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                succeeded = true
                 onAuthSuccess()
-            } else {
-                onUnauthenticated()
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            onUnauthenticated()
+        } catch (_: Throwable) {
+            // Silent auto sign-in fallback to manual Sign-In button
+        } finally {
+            if (!succeeded) {
+                onUnauthenticated()
+            }
         }
     }
 }
 
 fun onGoogleSignInClicked(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
-    onAuthCancelled: () -> Unit = {}
+    onAuthCancelled: () -> Unit = {},
+    lang: AppLang = AppLang.EN
 ) {
-    val clientId = resolveGoogleWebClientId(context)
-    if (clientId == null) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found. Provide app/google-services.json with a Web OAuth client ID.")
+    if (!isFirebaseAvailable(context)) {
+        onAuthError(
+            S.t(
+                lang,
+                "Firebase is not initialized in this APK. Provide app/google-services.json (or GOOGLE_SERVICES_JSON secret in GitHub Actions) and rebuild.",
+                "इस APK में Firebase कॉन्फ़िगर नहीं है। app/google-services.json (या GitHub Actions में GOOGLE_SERVICES_JSON secret) जोड़कर APK दोबारा बनाएँ।"
+            )
+        )
         return
     }
+    val clientId = resolveGoogleWebClientId(context)
+    if (clientId == null) {
+        onAuthError(
+            S.t(
+                lang,
+                "Google Sign-In configuration missing: default_web_client_id not found. Provide app/google-services.json with a Web OAuth client ID.",
+                "गूगल साइन-इन कॉन्फ़िगरेशन गायब है: default_web_client_id नहीं मिला। Web OAuth Client ID के साथ app/google-services.json जोड़ें।"
+            )
+        )
+        return
+    }
+    if (credentialManager == null) {
+        onAuthError(
+            S.t(
+                lang,
+                "Google Credential Manager is unavailable on this device. Please ensure Google Play Services is installed and enabled.",
+                "इस डिवाइस पर Google Credential Manager उपलब्ध नहीं है। कृपया Google Play Services सक्रिय/अपडेट करें।"
+            )
+        )
+        return
+    }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
+
     scope.launch {
         try {
             val activityContext = context.findActivity() ?: context
-            val cred = credentialManager.getCredential(activityContext, request).credential
+            val cred = try {
+                credentialManager.getCredential(activityContext, primaryRequest).credential
+            } catch (e: GetCredentialCancellationException) {
+                throw e
+            } catch (e: NoCredentialException) {
+                throw e
+            } catch (primaryErr: GetCredentialException) {
+                Log.w(AUTH_TAG, "Primary SignInWithGoogleOption failed, trying GetGoogleIdOption fallback", primaryErr)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activityContext, fallbackRequest).credential
+            }
+
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type received")
+                onAuthError(S.t(lang, "Unexpected credential type received", "अमान्य क्रेडेंशियल प्रकार प्राप्त हुआ"))
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
@@ -174,30 +265,34 @@ fun onGoogleSignInClicked(
         } catch (e: NoCredentialException) {
             Log.w(AUTH_TAG, "No Google credential available: ${e.message}", e)
             onAuthError(
-                "No Google account is signed in on this device/emulator. Please add a Google account in Android Settings > Accounts and try again."
+                S.t(
+                    lang,
+                    "No Google account is signed in on this device. Please add a Google account in Android Settings > Accounts and try again.",
+                    "इस फ़ोन में कोई गूगल खाता लॉगिन नहीं है। कृपया Android Settings > Accounts में Google खाता जोड़कर पुनः प्रयास करें।"
+                )
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed")
+            onAuthError(classifyGoogleSignInError(lang, e))
         }
     }
 }
 
 fun signOutCloudSession(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
+                credentialManager?.clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Throwable) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
@@ -207,6 +302,7 @@ fun signOutCloudSession(
 @Composable
 fun GoogleSignInButton(
     lang: AppLang,
+    enabled: Boolean = true,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     onAuthCancelledMessage: (String) -> Unit = {},
@@ -215,7 +311,7 @@ fun GoogleSignInButton(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManagerLazy = remember(context) {
-        lazy(LazyThreadSafetyMode.NONE) { CredentialManager.create(context) }
+        lazy(LazyThreadSafetyMode.NONE) { runCatching { CredentialManager.create(context) }.getOrNull() }
     }
     var isLoading by remember { mutableStateOf(false) }
 
@@ -243,10 +339,11 @@ fun GoogleSignInButton(
                             "गूगल साइन-इन रद्द हो गया या कोई गूगल खाता नहीं चुना गया। कृपया फिर से बटन दबाकर एक गूगल खाता चुनें (या Android Settings > Accounts में गूगल खाता जोड़ें)।"
                         )
                     )
-                }
+                },
+                lang = lang
             )
         },
-        enabled = !isLoading,
+        enabled = enabled && !isLoading,
         modifier = modifier
             .fillMaxWidth()
             .height(50.dp)
@@ -272,29 +369,35 @@ fun GoogleSignInButton(
 @Composable
 fun CloudAuthScreen(
     lang: AppLang,
+    firebaseConfigured: Boolean = true,
     onToggleLang: () -> Unit,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    var checkingAutoSignIn by remember { mutableStateOf(true) }
+    var checkingAutoSignIn by remember(firebaseConfigured) { mutableStateOf(firebaseConfigured) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(lifecycleOwner) {
-        if (Firebase.auth.currentUser != null) {
+    LaunchedEffect(lifecycleOwner, firebaseConfigured) {
+        if (!firebaseConfigured || !isFirebaseAvailable(context)) {
+            checkingAutoSignIn = false
+            return@LaunchedEffect
+        }
+        if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
             checkingAutoSignIn = false
             onAuthSuccess()
             return@LaunchedEffect
         }
-        // Wait for the window to resume and finish its initial SurfaceSyncGroup frame transaction
-        // before triggering Credential Manager IPC / Play Services overlay.
-        lifecycleOwner.lifecycle.whenResumed {
-            withFrameNanos { }
-            delay(250L)
+        try {
+            lifecycleOwner.lifecycle.whenResumed {
+                withFrameNanos { }
+                delay(150L)
+            }
+            val cm = runCatching { CredentialManager.create(context) }.getOrNull()
             attemptAutoSignIn(
                 context = context,
-                credentialManager = CredentialManager.create(context),
+                credentialManager = cm,
                 onAuthSuccess = {
                     checkingAutoSignIn = false
                     onAuthSuccess()
@@ -304,6 +407,11 @@ fun CloudAuthScreen(
                 },
                 scope = scope
             )
+        } catch (e: CancellationException) {
+            checkingAutoSignIn = false
+            throw e
+        } catch (_: Throwable) {
+            checkingAutoSignIn = false
         }
     }
 
@@ -406,22 +514,43 @@ fun CloudAuthScreen(
                             }
                         }
 
-                        if (checkingAutoSignIn) {
-                            Row(
+                        if (!firebaseConfigured) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .testTag("firebase_missing_warning")
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = S.t(lang, "Checking cloud session...", "क्लाउड सेशन जाँचा जा रहा है..."),
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = S.t(
+                                        lang,
+                                        "Cloud configuration (google-services.json) was not bundled into this APK build. Add GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 to GitHub Repository Secrets (or build directly from AI Studio / APK_DOWNLOAD) and reinstall.",
+                                        "इस APK बिल्ड में Firebase कॉन्फ़िगरेशन (google-services.json) शामिल नहीं है। GitHub Secrets में GOOGLE_SERVICES_JSON व DEBUG_KEYSTORE_BASE64 जोड़कर APK दोबारा बनाएँ।"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(12.dp)
                                 )
                             }
                         } else {
+                            if (checkingAutoSignIn) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = S.t(lang, "Checking saved cloud session...", "सहेजा गया क्लाउड सेशन जाँचा जा रहा है..."),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             GoogleSignInButton(
                                 lang = lang,
                                 onAuthSuccess = {

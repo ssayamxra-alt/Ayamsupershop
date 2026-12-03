@@ -6,10 +6,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,12 +47,14 @@ import com.example.ui.components.InvoiceDetailModal
 import com.example.ui.screens.admin.AdminPortalScreen
 import com.example.ui.screens.auth.AuthPortalScreen
 import com.example.ui.screens.auth.CloudAuthScreen
+import com.example.ui.screens.auth.isFirebaseAvailable
 import com.example.ui.screens.auth.signOutCloudSession
 import com.example.ui.screens.customer.CustomerPortalScreen
 import com.example.ui.screens.staff.StaffPortalScreen
 import com.example.ui.screens.staff.TechnicianPortalScreen
 import com.example.ui.theme.AyamSuperShopTheme
 import com.example.ui.viewmodel.MainViewModel
+import com.example.util.S
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -85,18 +95,40 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
+fun AppNavigation(auth: FirebaseAuth? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { PreferencesManager(context.applicationContext) }
     val appLang by prefs.languageFlow.collectAsStateWithLifecycle(initialValue = AppLang.EN)
     var authRefreshTick by remember { mutableIntStateOf(0) }
-    val firebaseUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
-    val user = remember(firebaseUser, authRefreshTick) { firebaseUser ?: auth.currentUser }
+    val resolvedAuth = remember(auth, context) {
+        auth ?: if (isFirebaseAvailable(context)) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    if (resolvedAuth == null) {
+        CloudAuthScreen(
+            lang = appLang,
+            firebaseConfigured = false,
+            onToggleLang = {
+                scope.launch { prefs.setLanguage(appLang.toggle()) }
+            },
+            onAuthSuccess = {}
+        )
+        return
+    }
+
+    val firebaseUser by resolvedAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
+
+    val user = remember(firebaseUser, authRefreshTick) { firebaseUser ?: resolvedAuth.currentUser }
     if (user == null) {
         CloudAuthScreen(
             lang = appLang,
+            firebaseConfigured = true,
             onToggleLang = {
                 scope.launch { prefs.setLanguage(appLang.toggle()) }
             },
@@ -148,8 +180,24 @@ fun AyamAppRoot(cloudUid: String) {
     }
 
     if (!isSessionReady) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator()
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = S.t(lang, "Connecting to store cloud...", "स्टोर क्लाउड से कनेक्ट हो रहा है..."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         return
     }
@@ -165,7 +213,8 @@ fun AyamAppRoot(cloudUid: String) {
             cloudSyncError = cloudSyncError,
             onDisconnectCloud = {
                 vm.logout()
-                signOutCloudSession(CredentialManager.create(context), scope)
+                val cm = runCatching { CredentialManager.create(context) }.getOrNull()
+                signOutCloudSession(cm, scope)
             },
             onToggleLang = vm::toggleLanguage,
             onRequestLoginOtp = vm::requestLoginOtp,

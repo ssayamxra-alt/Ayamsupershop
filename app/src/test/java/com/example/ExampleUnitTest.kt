@@ -42,6 +42,7 @@ import com.example.ui.components.buildColdStorageBookingPayload
 import com.example.ui.components.buildColdStorageMultiItemBookingPayload
 import com.example.ui.components.buildMeasureUnitDropdownOptions
 import com.example.ui.components.buildPrintPageSizeDropdownOptions
+import com.example.ui.screens.auth.classifyGoogleSignInError
 import com.example.ui.viewmodel.PostBillActionType
 import com.example.util.HardwareBridge
 import com.example.util.QrMatrixHelper
@@ -801,6 +802,28 @@ class ExampleUnitTest {
         assertTrue(SearchableDropdownFilter.filter(sizeOpts, "80mm").any { it.value == PrintPageSize.THERMAL_80MM })
         assertTrue(SearchableDropdownFilter.filter(sizeOpts, "A4").any { it.value == PrintPageSize.PAPER_A4 })
         assertTrue(SearchableDropdownFilter.filter(sizeOpts, "barcode").size >= 10)
+    }
+
+    @Test
+    fun `classifyGoogleSignInError surfaces actionable SHA1 and Play Services diagnostics`() {
+        val shaError = classifyGoogleSignInError(
+            AppLang.EN,
+            IllegalStateException("10: Developer console is not set up correctly.")
+        )
+        assertTrue(shaError.contains("SHA-1"))
+        assertTrue(shaError.contains("DEBUG_KEYSTORE_BASE64"))
+
+        val providerError = classifyGoogleSignInError(
+            AppLang.HI,
+            IllegalStateException("Play Services provider unavailable")
+        )
+        assertTrue(providerError.contains("Google Play Services"))
+
+        val genericError = classifyGoogleSignInError(
+            AppLang.EN,
+            RuntimeException("Network timeout")
+        )
+        assertEquals("Network timeout", genericError)
     }
 }
 

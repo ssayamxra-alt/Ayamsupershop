@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 
 enum class PostBillActionType {
@@ -248,20 +249,26 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                repo.initializeStore(currentUserId).onFailure { err ->
-                    val msg = err.localizedMessage ?: "Failed to initialize cloud store"
-                    _cloudSyncError.value = msg
-                    showMessage(msg)
-                }
-            }
-            val savedId = prefs.currentUserIdFlow.first()
+            val savedId = runCatching { prefs.currentUserIdFlow.first() }.getOrNull()
             if (!savedId.isNullOrBlank()) {
                 _currentUser.value = withContext(Dispatchers.IO) {
-                    repo.getUserById(savedId)
+                    withTimeoutOrNull(3000L) { repo.getUserById(savedId) }
                 }
             }
+            val initResult = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(4000L) { repo.initializeStore(currentUserId) }
+            }
+            initResult?.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to initialize cloud store"
+                _cloudSyncError.value = msg
+                showMessage(msg)
+            }
             _isSessionReady.value = true
+            if (initResult == null) {
+                withContext(Dispatchers.IO) {
+                    repo.initializeStore(currentUserId)
+                }
+            }
         }
         viewModelScope.launch {
             val prunedIds = mutableSetOf<String>()
