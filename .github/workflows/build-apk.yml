@@ -29,7 +29,19 @@ jobs:
         run: |
           set +o pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_DIR/licenses"
+          if [ ! -w "$SDK_DIR" ] || [ ! -w "$SDK_DIR/licenses" ] 2>/dev/null; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo mkdir -p "$SDK_DIR" "$SDK_DIR/licenses" "$SDK_DIR/cmdline-tools" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" "$SDK_DIR/platform-tools"
+              sudo chown "$(id -u):$(id -g)" "$SDK_DIR"
+              sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR/licenses" "$SDK_DIR/cmdline-tools" "$SDK_DIR/platforms" "$SDK_DIR/build-tools" "$SDK_DIR/platform-tools"
+            else
+              SDK_DIR="$HOME/android-sdk"
+              mkdir -p "$SDK_DIR/licenses"
+            fi
+          else
+            mkdir -p "$SDK_DIR/licenses"
+          fi
+
           printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n84831b9409646a918e30573bab4c9c91346d8abd\n' >> "$SDK_DIR/licenses/android-sdk-license"
 
           SDKMANAGER=""
@@ -50,14 +62,16 @@ jobs:
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          chmod +x "$SDKMANAGER"
+          if [ ! -x "$SDKMANAGER" ]; then
+            chmod +x "$SDKMANAGER" || true
+          fi
+
           yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
 
           if [ "$SDKMANAGER" != "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
             "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" || true
             if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
               SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-              chmod +x "$SDKMANAGER"
             fi
           fi
 
@@ -77,10 +91,9 @@ jobs:
           fi
 
       - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '9.3.1'
-          cache-provider: basic
 
       - name: Verify Gradle 9.3.1 CLI
         run: |
@@ -93,18 +106,12 @@ jobs:
           fi
           gradle --version
 
-      - name: Run Unit Tests
-        run: |
-          gradle :app:testDebugUnitTest --tests com.example.ExampleUnitTest \
-            --no-daemon --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            -Dorg.gradle.workers.max=2
-
       - name: Build Debug APK
+        env:
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
           gradle :app:assembleDebug \
             --no-daemon --no-configuration-cache --stacktrace \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             -Dorg.gradle.workers.max=2
 
       - name: Verify Debug APK
@@ -113,17 +120,25 @@ jobs:
           test -s "$APK_PATH"
           ls -lh "$APK_PATH"
 
+      - name: Run Unit Tests
+        env:
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+        run: |
+          gradle :app:testDebugUnitTest --tests com.example.ExampleUnitTest \
+            --no-daemon --no-configuration-cache \
+            -Dorg.gradle.workers.max=2
+
       - name: Build Signed Release AAB (if keystore secrets are configured)
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > my-upload-key.jks
             KEYSTORE_PATH="$PWD/my-upload-key.jks" gradle :app:bundleRelease \
               --no-daemon --no-configuration-cache --stacktrace \
-              -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
               -Dorg.gradle.workers.max=2
             rm -f my-upload-key.jks
           else
