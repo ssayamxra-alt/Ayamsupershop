@@ -24,8 +24,13 @@ import com.example.data.model.MeasureUnit
 import com.example.data.model.PaymentMode
 import com.example.data.model.PrintSettings
 import com.example.data.model.ProduceStatus
+import com.example.data.model.RegistrationOutcome
 import com.example.data.model.ServiceBookingEntity
+import com.example.data.model.SharedStoreRegistrationEntity
+import com.example.data.model.SharedSyncResult
 import com.example.data.model.StoreConfigEntity
+import com.example.data.model.StoreDirectoryEntity
+import com.example.data.model.StoreSyncCodeHelper
 import com.example.data.model.TimeSlot
 import com.example.data.model.TransactionEntity
 import com.example.data.model.TransactionType
@@ -47,11 +52,14 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
@@ -70,6 +78,10 @@ data class AssignmentAlertPayload(
     val memberMessageHi: String,
     val customerMessageEn: String,
     val customerMessageHi: String
+)
+
+class StoreCodeConflictException(val code: String) : IllegalStateException(
+    "Shop Sync Code $code is already linked to another Google account."
 )
 
 class ErpRepository(
@@ -330,7 +342,8 @@ class ErpRepository(
     suspend fun generateNextUniqueId(role: UserRole): String {
         val uid = requireUserId()
         val prefix = role.idPrefix
-        val snaps = userRoot(uid).collection("profiles").get().await()
+        val col = userRoot(uid).collection("profiles")
+        val snaps = runCatching { col.get(Source.SERVER).await() }.getOrElse { col.get().await() }
         val maxNum = snaps.documents.mapNotNull { doc ->
             doc.id.takeIf { it.startsWith("$prefix-") }?.substringAfter("$prefix-", "")?.toIntOrNull()
         }.maxOrNull() ?: 0
@@ -381,8 +394,23 @@ class ErpRepository(
         name: String,
         mobile: String,
         address: String,
-        role: UserRole
-    ): Result<UserEntity> {
+        role: UserRole,
+        storeCode: String? = null
+    ): Result<UserEntity> = registerUserWithSyncOutcome(
+        name = name,
+        mobile = mobile,
+        address = address,
+        role = role,
+        storeCode = storeCode
+    ).map { it.user }
+
+    suspend fun registerUserWithSyncOutcome(
+        name: String,
+        mobile: String,
+        address: String,
+        role: UserRole,
+        storeCode: String? = null
+    ): Result<RegistrationOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/profiles"
         return try {
             val uid = requireUserId()
@@ -403,11 +431,317 @@ class ErpRepository(
             val ref = userRoot(uid).collection("profiles").document(id)
             docPath = ref.path
             ref.set(user.toCreateMap()).await()
-            Result.success(user)
+
+            val targetCode = StoreSyncCodeHelper.normalize(
+                storeCode ?: runCatching { prefs.storeSyncCodeFlow.first() }.getOrDefault(PreferencesManager.DEFAULT_STORE_CODE)
+            )
+            val syncResult = if (role == UserRole.ADMIN) {
+                Result.success(Unit)
+            } else {
+                submitSharedRegistration(user = user, storeCode = targetCode)
+            }
+            Result.success(
+                RegistrationOutcome(
+                    user = user,
+                    sharedSynced = syncResult.isSuccess,
+                    resolvedStoreCode = targetCode,
+                    syncWarning = syncResult.exceptionOrNull()?.localizedMessage
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun saveStoreSyncCodeToConfig(uid: String, cleanCode: String) {
+        val ref = userRoot(uid).collection("config").document("store")
+        val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+        if (snap.exists()) {
+            ref.update(
+                mapOf(
+                    "storeSyncCode" to cleanCode.take(40),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            ref.set(
+                mapOf(
+                    "gstNumber" to "22AAAAA0000A1Z5",
+                    "pinSet" to false,
+                    "storeSyncCode" to cleanCode.take(40),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    suspend fun publishStoreDirectoryAsAdmin(
+        storeCode: String,
+        storeName: String = "AYAM SUPER SHOP AND SERVICE CENTRE MAHULI CHAUK",
+        allowAutoSwitchOnDefaultConflict: Boolean = false
+    ): Result<String> {
+        val cleanCode = StoreSyncCodeHelper.normalize(storeCode)
+        var docPath = "store_directory/$cleanCode"
+        return try {
+            val uid = requireUserId()
+            suspend fun claimOrUpdateCode(candidateCode: String): Result<String> {
+                val ref = db.collection("store_directory").document(candidateCode)
+                docPath = ref.path
+                val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+                if (!snap.exists()) {
+                    val entry = StoreDirectoryEntity(
+                        storeCode = candidateCode,
+                        storeName = storeName,
+                        ownerUid = uid
+                    )
+                    ref.set(entry.toCreateMap()).await()
+                    runCatching { saveStoreSyncCodeToConfig(uid, candidateCode) }
+                    prefs.setStoreSyncCode(candidateCode)
+                    return Result.success(candidateCode)
+                }
+                val existingOwner = snap.getString("ownerUid") ?: ""
+                if (existingOwner == uid) {
+                    ref.update(
+                        mapOf(
+                            "storeName" to storeName.take(150),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                    runCatching { saveStoreSyncCodeToConfig(uid, candidateCode) }
+                    prefs.setStoreSyncCode(candidateCode)
+                    return Result.success(candidateCode)
+                }
+                return Result.failure(StoreCodeConflictException(candidateCode))
+            }
+
+            val primaryResult = claimOrUpdateCode(cleanCode)
+            if (primaryResult.isSuccess) {
+                return primaryResult
+            }
+            if (allowAutoSwitchOnDefaultConflict && cleanCode == StoreSyncCodeHelper.DEFAULT_CODE) {
+                val personalCode = StoreSyncCodeHelper.buildPersonalStoreCode(uid)
+                val fallbackResult = claimOrUpdateCode(personalCode)
+                if (fallbackResult.isSuccess) {
+                    return fallbackResult
+                }
+            }
+            primaryResult
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveStoreOwnerUid(storeCode: String): String? {
+        val cleanCode = StoreSyncCodeHelper.normalize(storeCode)
+        val docPath = "store_directory/$cleanCode"
+        return try {
+            requireUserId()
+            val ref = db.collection("store_directory").document(cleanCode)
+            val snap = withTimeoutOrNull(6000L) {
+                runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+            }
+            snap?.takeIf { it.exists() }?.getString("ownerUid")?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            null
+        }
+    }
+
+    fun observeIncomingSharedRegistrations(ownerUid: String): Flow<List<SharedStoreRegistrationEntity>> = flow {
+        val cleanUid = ownerUid.takeIf { it.isNotBlank() } ?: requireUserId()
+        val path = "shared_store_registrations"
+        emitAll(
+            db.collection("shared_store_registrations")
+                .whereEqualTo("storeOwnerUid", cleanUid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SharedStoreRegistrationEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .retryWhen { error, attempt ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == cleanUid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    val isPermissionDenied = firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    if (isPermissionDenied || auth.currentUser?.uid != cleanUid) {
+                        false
+                    } else {
+                        delay(2000L * (attempt + 1).coerceAtMost(5))
+                        true
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun fetchPendingSharedRegistrations(ownerUid: String): Result<List<SharedStoreRegistrationEntity>> {
+        val path = "shared_store_registrations"
+        return try {
+            val uid = requireUserId()
+            check(uid == ownerUid) { "Admin UID mismatch" }
+            val query = db.collection("shared_store_registrations")
+                .whereEqualTo("storeOwnerUid", uid)
+            val snap = runCatching { query.get(Source.SERVER).await() }.getOrElse { query.get().await() }
+            val items = snap.toObjects(SharedStoreRegistrationEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { !it.syncedByAdmin }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitSharedRegistration(
+        user: UserEntity,
+        storeCode: String
+    ): Result<Unit> {
+        val cleanCode = StoreSyncCodeHelper.normalize(storeCode)
+        var docPath = "shared_store_registrations"
+        return try {
+            val uid = requireUserId()
+            val ownerUid = resolveStoreOwnerUid(cleanCode)
+                ?: return Result.failure(
+                    IllegalStateException(
+                        "Shop Sync Code '$cleanCode' is not linked to any Master Admin store yet."
+                    )
+                )
+            if (ownerUid == uid || user.role == UserRole.ADMIN) {
+                return Result.success(Unit)
+            }
+            val digits = user.mobile.filter { it.isDigit() }.takeLast(10)
+            require(digits.length == 10) { "Valid 10-digit mobile required for sync" }
+            val regId = "REG-$cleanCode-$digits-${uid.take(6)}"
+            val payload = SharedStoreRegistrationEntity(
+                registrationId = regId,
+                storeCode = cleanCode,
+                storeOwnerUid = ownerUid,
+                submittedByUid = uid,
+                profileId = user.uniqueId,
+                name = user.name,
+                mobile = user.mobile,
+                address = user.address,
+                roleName = user.roleName,
+                syncedByAdmin = false
+            )
+            val ref = db.collection("shared_store_registrations").document(regId)
+            docPath = ref.path
+            val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+            if (snap.exists() && snap.getString("storeOwnerUid") == ownerUid) {
+                ref.update(
+                    mapOf(
+                        "profileId" to user.uniqueId.take(64),
+                        "name" to user.name.ifBlank { "Customer" }.take(120),
+                        "address" to user.address.take(300),
+                        "roleName" to user.role.name,
+                        "syncedByAdmin" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(payload.toCreateMap()).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncIncomingSharedRegistrations(
+        ownerUid: String,
+        registrations: List<SharedStoreRegistrationEntity>
+    ): Result<SharedSyncResult> {
+        val pending = registrations.filter { !it.syncedByAdmin }
+        if (pending.isEmpty()) return Result.success(SharedSyncResult())
+        var docPath = "users/$ownerUid/profiles"
+        return try {
+            val uid = requireUserId()
+            check(uid == ownerUid) { "Admin UID mismatch" }
+            val profilesCol = userRoot(uid).collection("profiles")
+            val existingProfiles = runCatching { profilesCol.get(Source.SERVER).await() }
+                .getOrElse { profilesCol.get().await() }
+                .toObjects(UserEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .toMutableList()
+            var importedCount = 0
+            var linkedExistingCount = 0
+
+            for (reg in pending) {
+                val regDigits = reg.mobile.filter { it.isDigit() }.takeLast(10)
+                val existingMatch = existingProfiles.firstOrNull { p ->
+                    val existingDigits = p.mobile.filter { it.isDigit() }.takeLast(10)
+                    regDigits.length >= 10 && existingDigits == regDigits
+                }
+                val targetId = if (existingMatch != null) {
+                    if ((existingMatch.address.isBlank() && reg.address.isNotBlank()) ||
+                        (existingMatch.name.isBlank() && reg.name.isNotBlank())
+                    ) {
+                        val updatedExisting = existingMatch.copy(
+                            name = existingMatch.name.ifBlank { reg.name },
+                            address = existingMatch.address.ifBlank { reg.address }
+                        )
+                        val profRef = profilesCol.document(existingMatch.uniqueId)
+                        docPath = profRef.path
+                        profRef.update(updatedExisting.toUpdateMap()).await()
+                    }
+                    linkedExistingCount++
+                    existingMatch.uniqueId
+                } else {
+                    val newId = generateNextUniqueId(reg.role)
+                    val newUser = UserEntity(
+                        uniqueId = newId,
+                        name = reg.name,
+                        mobile = reg.mobile,
+                        address = reg.address,
+                        email = "",
+                        roleName = reg.role.name
+                    )
+                    val profRef = profilesCol.document(newId)
+                    docPath = profRef.path
+                    profRef.set(newUser.toCreateMap()).await()
+                    existingProfiles += newUser
+                    importedCount++
+                    newId
+                }
+                val regRef = db.collection("shared_store_registrations").document(reg.registrationId)
+                docPath = regRef.path
+                regRef.update(reg.toAdminSyncedUpdateMap(targetId)).await()
+            }
+            Result.success(
+                SharedSyncResult(
+                    importedCount = importedCount,
+                    linkedExistingCount = linkedExistingCount,
+                    pendingBeforeSync = pending.size
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -1307,6 +1641,101 @@ class ErpRepository(
                 ref.set(contract.toCreateMap()).await()
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun generateAmcFeeInvoice(
+        contract: AmcContractEntity,
+        resolvedCustomerAddress: String,
+        handledBy: UserEntity,
+        paymentMode: PaymentMode,
+        storeGstin: String,
+        extraNotes: String = ""
+    ): Result<TransactionEntity> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/amc_contracts/${contract.contractId}"
+        return try {
+            val uid = requireUserId()
+            require(contract.contractId.isNotBlank()) { "Contract ID required" }
+            if (contract.invoiceNo.isNotBlank()) {
+                val existingSnap = userRoot(uid).collection("transactions").document(contract.invoiceNo).get().await()
+                val existingTx = existingSnap.takeIf { it.exists() }
+                    ?.toObject(TransactionEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (existingTx != null) {
+                    return Result.success(existingTx)
+                }
+            }
+
+            val invoiceNo = contract.invoiceNo.ifBlank { generateNextInvoiceNo("AMCINV") }
+            val feeAmount = contract.contractValue.coerceAtLeast(0.0)
+            val routineDate = contract.routineServiceDate.ifBlank { contract.startDate }
+            val cleanAddress = resolvedCustomerAddress.ifBlank { contract.customerAddress }.ifBlank { "Mahuli Chauk" }
+
+            val lineItem = CartLineItem(
+                itemId = contract.contractId,
+                itemName = "AMC Annual Fee: ${contract.equipmentOrService}",
+                itemNameHi = "AMC वार्षिक शुल्क: ${contract.equipmentOrService}",
+                unitName = MeasureUnit.QTY.name,
+                quantity = 1.0,
+                rate = feeAmount,
+                rateLocked = false,
+                manualEntry = true,
+                notes = "Valid ${contract.startDate} → ${contract.endDate} | Routine Date: $routineDate"
+            )
+
+            val tx = TransactionEntity(
+                invoiceNo = invoiceNo,
+                typeName = TransactionType.SERVICE_BILL.name,
+                partyId = contract.customerId.ifBlank { contract.contractId },
+                partyName = contract.customerName,
+                partyMobile = contract.customerMobile,
+                partyAddress = cleanAddress,
+                handledById = handledBy.uniqueId,
+                handledByName = handledBy.name,
+                items = listOf(lineItem),
+                subtotal = feeAmount,
+                gstAmount = 0.0,
+                totalAmount = feeAmount,
+                gstEnabled = false,
+                gstRatePercent = 0.0,
+                storeGstinSnapshot = storeGstin.trim().take(30),
+                partyGstin = "",
+                paymentModeName = paymentMode.name,
+                notes = extraNotes.ifBlank {
+                    "AMC ${contract.contractId} Fee Invoice • ${contract.startDate} → ${contract.endDate} • Routine: $routineDate"
+                }.take(500)
+            )
+            val txRef = userRoot(uid).collection("transactions").document(invoiceNo)
+            docPath = txRef.path
+            txRef.set(tx.toCreateMap()).await()
+
+            recordVaultSettlement(
+                uid = uid,
+                invoiceNo = invoiceNo,
+                isCredit = true,
+                amount = feeAmount,
+                paymentMode = paymentMode,
+                description = "AMC Fee ${contract.contractId} - ${contract.customerName}"
+            )
+
+            val updatedContract = contract.copy(
+                customerAddress = cleanAddress,
+                invoiceNo = invoiceNo,
+                paymentModeName = paymentMode.name,
+                feesPaid = true
+            )
+            val amcRef = userRoot(uid).collection("amc_contracts").document(contract.contractId)
+            docPath = amcRef.path
+            if (amcRef.get().await().exists()) {
+                amcRef.update(updatedContract.toUpdateMap()).await()
+            } else {
+                amcRef.set(updatedContract.toCreateMap()).await()
+            }
+            Result.success(tx)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

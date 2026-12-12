@@ -55,7 +55,8 @@ service cloud.firestore {
              (!('billPageSizeName' in data) || isValidPrintPageSize(data.billPageSizeName)) &&
              (!('barcodePrinterId' in data) || (data.barcodePrinterId is string && data.barcodePrinterId.size() <= 80)) &&
              (!('barcodePrinterName' in data) || (data.barcodePrinterName is string && data.barcodePrinterName.size() <= 120)) &&
-             (!('barcodePageSizeName' in data) || isValidPrintPageSize(data.barcodePageSizeName));
+             (!('barcodePageSizeName' in data) || isValidPrintPageSize(data.barcodePageSizeName)) &&
+             (!('storeSyncCode' in data) || (data.storeSyncCode is string && data.storeSyncCode.size() <= 40));
     }
 
     function isValidUserProfile(data) {
@@ -167,12 +168,41 @@ service cloud.firestore {
       return (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 64)) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
              data.customerMobile is string && data.customerMobile.size() <= 20 &&
+             (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 300)) &&
              data.equipmentOrService is string && data.equipmentOrService.size() >= 1 && data.equipmentOrService.size() <= 200 &&
+             (!('serviceCategoryName' in data) || (data.serviceCategoryName is string && (data.serviceCategoryName == '' || data.serviceCategoryName in ['ELECTRICIAN', 'PLUMBER', 'APPLIANCE_REPAIR', 'BICYCLE_SERVICE', 'TENT_HOUSE', 'VEHICLE_BOOKING', 'COLD_STORAGE']))) &&
              data.startDate is string && data.startDate.size() >= 1 && data.startDate.size() <= 40 &&
              data.endDate is string && data.endDate.size() >= 1 && data.endDate.size() <= 40 &&
+             (!('routineServiceDate' in data) || (data.routineServiceDate is string && data.routineServiceDate.size() <= 40)) &&
+             (!('missedRoutineCount' in data) || (data.missedRoutineCount is int && data.missedRoutineCount >= 0)) &&
              data.contractValue is number && data.contractValue >= 0 &&
              data.active is bool &&
-             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500));
+             (!('statusName' in data) || data.statusName in ['AWAITING_CUSTOMER_ACCEPTANCE', 'PENDING_ADMIN_APPROVAL', 'APPROVED_ACTIVE', 'RENEWAL_PENDING', 'EXPIRED']) &&
+             (!('termsAccepted' in data) || data.termsAccepted is bool) &&
+             (!('acceptedAt' in data) || (data.acceptedAt is string && data.acceptedAt.size() <= 40)) &&
+             (!('createdByMemberId' in data) || (data.createdByMemberId is string && data.createdByMemberId.size() <= 64)) &&
+             (!('renewalCount' in data) || (data.renewalCount is int && data.renewalCount >= 0)) &&
+             (!('invoiceNo' in data) || (data.invoiceNo is string && data.invoiceNo.size() <= 64)) &&
+             (!('paymentModeName' in data) || data.paymentModeName in ['CASH', 'ONLINE_UPI', 'QR_CODE', 'ATM_CARD', 'COD']) &&
+             (!('feesPaid' in data) || data.feesPaid is bool) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500));
+    }
+
+    function isValidStoreDirectory(data) {
+      return data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 150 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128;
+    }
+
+    function isValidSharedRegistration(data) {
+      return data.storeCode is string && data.storeCode.size() >= 3 && data.storeCode.size() <= 40 &&
+             data.storeOwnerUid is string && data.storeOwnerUid.size() >= 1 && data.storeOwnerUid.size() <= 128 &&
+             data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
+             data.profileId is string && data.profileId.size() <= 64 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15 &&
+             data.address is string && data.address.size() <= 300 &&
+             data.roleName in ['STAFF', 'TECHNICIAN', 'MECHANIC', 'DRIVER', 'CUSTOMER', 'FARMER', 'VENDOR'] &&
+             data.syncedByAdmin is bool;
     }
 
     function isValidHardwareDevice(data) {
@@ -212,7 +242,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(configId) &&
                          incoming().keys().hasAll(['gstNumber', 'pinSet', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['gstNumber', 'pinSet', 'vaultPinHash', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'billPrinterId', 'billPrinterName', 'billPageSizeName', 'barcodePrinterId', 'barcodePrinterName', 'barcodePageSizeName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['gstNumber', 'pinSet', 'vaultPinHash', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'billPrinterId', 'billPrinterName', 'billPageSizeName', 'barcodePrinterId', 'barcodePrinterName', 'barcodePageSizeName', 'storeSyncCode', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidStoreConfig(incoming());
@@ -221,7 +251,7 @@ service cloud.firestore {
                          isValidStoreConfig(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['gstNumber', 'pinSet', 'vaultPinHash', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'billPrinterId', 'billPrinterName', 'billPageSizeName', 'barcodePrinterId', 'barcodePrinterName', 'barcodePageSizeName', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['gstNumber', 'pinSet', 'vaultPinHash', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'billPrinterId', 'billPrinterName', 'billPageSizeName', 'barcodePrinterId', 'barcodePrinterName', 'barcodePageSizeName', 'storeSyncCode', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(configId);
       }
 
@@ -346,7 +376,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(contractId) &&
                          incoming().keys().hasAll(['customerName', 'customerMobile', 'equipmentOrService', 'startDate', 'endDate', 'contractValue', 'active', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['customerId', 'customerName', 'customerMobile', 'equipmentOrService', 'startDate', 'endDate', 'contractValue', 'active', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['customerId', 'customerName', 'customerMobile', 'customerAddress', 'equipmentOrService', 'serviceCategoryName', 'startDate', 'endDate', 'routineServiceDate', 'missedRoutineCount', 'contractValue', 'active', 'statusName', 'termsAccepted', 'acceptedAt', 'createdByMemberId', 'renewalCount', 'invoiceNo', 'paymentModeName', 'feesPaid', 'notes', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidAmcContract(incoming());
@@ -355,7 +385,7 @@ service cloud.firestore {
                          isValidAmcContract(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'customerMobile', 'equipmentOrService', 'startDate', 'endDate', 'contractValue', 'active', 'notes', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['customerId', 'customerName', 'customerMobile', 'customerAddress', 'equipmentOrService', 'serviceCategoryName', 'startDate', 'endDate', 'routineServiceDate', 'missedRoutineCount', 'contractValue', 'active', 'statusName', 'termsAccepted', 'acceptedAt', 'createdByMemberId', 'renewalCount', 'invoiceNo', 'paymentModeName', 'feesPaid', 'notes', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(contractId);
       }
 
@@ -415,6 +445,56 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['bankName', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'upiId', 'primary', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(bankId);
       }
+    }
+
+    match /store_directory/{storeCode} {
+      allow get: if isSignedIn() && isValidId(storeCode);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(storeCode) &&
+                       incoming().keys().hasAll(['storeName', 'ownerUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['storeName', 'ownerUid', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       isValidStoreDirectory(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(storeCode) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'updatedAt']) &&
+                       isValidStoreDirectory(incoming());
+      allow delete: if isSignedIn() && isValidId(storeCode) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /shared_store_registrations/{regId} {
+      allow list: if isSignedIn() &&
+                     (resource.data.storeOwnerUid == request.auth.uid || resource.data.submittedByUid == request.auth.uid);
+      allow get: if isSignedIn() &&
+                    isValidId(regId) &&
+                    (existing().storeOwnerUid == request.auth.uid || existing().submittedByUid == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(regId) &&
+                       incoming().keys().hasAll(['storeCode', 'storeOwnerUid', 'submittedByUid', 'profileId', 'name', 'mobile', 'address', 'roleName', 'syncedByAdmin', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['storeCode', 'storeOwnerUid', 'submittedByUid', 'profileId', 'name', 'mobile', 'address', 'roleName', 'syncedByAdmin', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().submittedByUid == request.auth.uid &&
+                       isValidSharedRegistration(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(regId) &&
+                       (existing().storeOwnerUid == request.auth.uid || existing().submittedByUid == request.auth.uid) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().storeOwnerUid == existing().storeOwnerUid &&
+                       incoming().submittedByUid == existing().submittedByUid &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['profileId', 'name', 'address', 'roleName', 'syncedByAdmin', 'updatedAt']) &&
+                       isValidSharedRegistration(incoming());
+      allow delete: if isSignedIn() &&
+                       isValidId(regId) &&
+                       (existing().storeOwnerUid == request.auth.uid || existing().submittedByUid == request.auth.uid);
     }
   }
 }

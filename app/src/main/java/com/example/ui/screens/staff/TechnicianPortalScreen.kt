@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AmcContractEntity
 import com.example.data.model.AppLang
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
@@ -101,6 +102,7 @@ fun TechnicianPortalScreen(
     inventory: List<InventoryItemEntity>,
     deliveries: List<HomeDeliveryEntity> = emptyList(),
     bookings: List<ServiceBookingEntity>,
+    amcContracts: List<AmcContractEntity> = emptyList(),
     transactions: List<TransactionEntity>,
     snackbarHostState: SnackbarHostState,
     navigateToHistoryTrigger: Int = 0,
@@ -115,6 +117,11 @@ fun TechnicianPortalScreen(
     onAddManualShopItem: (CartLineItem) -> Unit = {},
     onSubmitProduceSell: (List<CartLineItem>) -> Unit,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
+    onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
+    onDeleteAmc: (String) -> Unit = {},
     onViewInvoice: (TransactionEntity) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -257,7 +264,15 @@ fun TechnicianPortalScreen(
                         users = users,
                         inventory = inventory,
                         defaultCustomer = currentUser,
-                        onCreateBooking = onCreateBooking
+                        amcContracts = amcContracts,
+                        transactions = transactions,
+                        onCreateBooking = onCreateBooking,
+                        onSaveAmc = onSaveAmc,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onViewInvoice = onViewInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
+                        onDeleteAmc = onDeleteAmc
                     )
                     3 -> TechHistoryTab(
                         lang = lang,

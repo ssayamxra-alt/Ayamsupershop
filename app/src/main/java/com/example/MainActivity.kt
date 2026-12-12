@@ -41,6 +41,7 @@ import com.example.data.model.BookingStatus
 import com.example.data.model.PaymentMode
 import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
+import com.example.data.remote.RuntimeFirebaseInitializer
 import com.example.data.repository.ErpRepository
 import com.example.ui.components.AssignmentNotificationDialog
 import com.example.ui.components.InvoiceDetailModal
@@ -100,10 +101,12 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
     val scope = rememberCoroutineScope()
     val prefs = remember(context) { PreferencesManager(context.applicationContext) }
     val appLang by prefs.languageFlow.collectAsStateWithLifecycle(initialValue = AppLang.EN)
+    val runtimeFirebaseJson by prefs.runtimeFirebaseJsonFlow.collectAsStateWithLifecycle(initialValue = null)
     var authRefreshTick by remember { mutableIntStateOf(0) }
+    var firebaseInitTick by remember { mutableIntStateOf(0) }
 
-    val resolvedAuth = remember(auth, context) {
-        auth ?: if (isFirebaseAvailable(context)) {
+    val resolvedAuth = remember(auth, context, runtimeFirebaseJson, firebaseInitTick) {
+        auth ?: if (RuntimeFirebaseInitializer.ensureInitialized(context, runtimeFirebaseJson)) {
             runCatching { Firebase.auth }.getOrNull()
         } else {
             null
@@ -117,7 +120,13 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
             onToggleLang = {
                 scope.launch { prefs.setLanguage(appLang.toggle()) }
             },
-            onAuthSuccess = {}
+            onAuthSuccess = {},
+            onFirebaseConfigured = { rawJson ->
+                scope.launch {
+                    prefs.setRuntimeFirebaseJson(rawJson)
+                    firebaseInitTick++
+                }
+            }
         )
         return
     }
@@ -170,6 +179,7 @@ fun AyamAppRoot(cloudUid: String) {
     val currentUser by vm.currentUser.collectAsStateWithLifecycle()
     val lang by vm.language.collectAsStateWithLifecycle()
     val gstNumber by vm.gstNumber.collectAsStateWithLifecycle()
+    val storeSyncCode by vm.storeSyncCode.collectAsStateWithLifecycle()
     val loginOtpSession by vm.loginOtpSession.collectAsStateWithLifecycle()
     val regOtpSession by vm.regOtpSession.collectAsStateWithLifecycle()
 
@@ -207,6 +217,7 @@ fun AyamAppRoot(cloudUid: String) {
         AuthPortalScreen(
             lang = lang,
             gstNumber = gstNumber,
+            storeSyncCode = storeSyncCode,
             loginOtpSession = loginOtpSession,
             regOtpSession = regOtpSession,
             snackbarHostState = snackbarHostState,
@@ -221,8 +232,8 @@ fun AyamAppRoot(cloudUid: String) {
             onVerifyLoginOtp = vm::verifyLoginOtp,
             onResetLoginOtp = vm::resetLoginOtp,
             onRequestRegOtp = vm::requestRegistrationOtp,
-            onCompleteRegistration = { name, mob, addr, role, otp ->
-                vm.completeRegistration(name, mob, addr, role, otp, autoSignIn = true)
+            onCompleteRegistration = { name, mob, addr, role, otp, storeCode ->
+                vm.completeRegistration(name, mob, addr, role, otp, storeCode = storeCode, autoSignIn = true)
             }
         )
     } else {
@@ -231,6 +242,7 @@ fun AyamAppRoot(cloudUid: String) {
             user = user,
             lang = lang,
             gstNumber = gstNumber,
+            storeSyncCode = storeSyncCode,
             snackbarHostState = snackbarHostState
         )
     }
@@ -242,6 +254,7 @@ private fun SignedInPortalContent(
     user: UserEntity,
     lang: AppLang,
     gstNumber: String,
+    storeSyncCode: String,
     snackbarHostState: SnackbarHostState
 ) {
     val context = LocalContext.current
@@ -251,6 +264,8 @@ private fun SignedInPortalContent(
     val isVaultUnlocked by vm.isVaultUnlocked.collectAsStateWithLifecycle()
 
     val users by vm.users.collectAsStateWithLifecycle()
+    val incomingSharedRegistrations by vm.incomingSharedRegistrations.collectAsStateWithLifecycle()
+    val storeSyncLinkState by vm.storeSyncLinkState.collectAsStateWithLifecycle()
     val inventory by vm.inventory.collectAsStateWithLifecycle()
     val transactions by vm.transactions.collectAsStateWithLifecycle()
     val deliveries by vm.homeDeliveries.collectAsStateWithLifecycle()
@@ -296,13 +311,19 @@ private fun SignedInPortalContent(
             bankAccounts = bankAccounts,
             isVaultUnlocked = isVaultUnlocked,
             vaultLedger = vaultLedger,
+            storeSyncCode = storeSyncCode,
+            storeSyncLinkState = storeSyncLinkState,
+            pendingRemoteSyncCount = incomingSharedRegistrations.count { !it.syncedByAdmin },
             snackbarHostState = snackbarHostState,
             onToggleLang = vm::toggleLanguage,
             onLogout = vm::logout,
+            onUpdateStoreSyncCode = vm::updateStoreSyncCode,
+            onSyncRemoteCustomersNow = vm::syncSharedCustomersNow,
             onSaveGst = vm::updateGstNumber,
             onSaveInventoryItem = vm::saveInventoryItem,
             onDeleteInventoryItem = vm::deleteInventoryItem,
             onPrintItemBarcode = { item, copies -> vm.printInventoryBarcodes(context, item, copies) },
+            onPrintBarcodeBatch = { specs -> vm.printInventoryBarcodeBatch(context, specs) },
             onUpdateDelivery = vm::updateHomeDeliveryStatus,
             onDeleteDelivery = vm::deleteHomeDelivery,
             onAssignBooking = vm::assignBookingToMember,
@@ -317,6 +338,10 @@ private fun SignedInPortalContent(
             onDenyFarmerListing = vm::denyAndDeleteFarmerListing,
             onRecordVendorPurchase = vm::recordVendorPurchase,
             onSaveAmc = vm::saveAmcContract,
+            onApproveAmc = vm::approveAmcContract,
+            onGenerateAmcFeeInvoice = { contract, pm -> vm.generateAmcFeeInvoice(contract, pm) },
+            onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
+            onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
             onDeleteAmc = vm::deleteAmcContract,
             onSaveHardware = vm::saveHardwareDevice,
             onToggleHardware = { dev -> vm.toggleHardwareConnection(context, dev) },
@@ -342,6 +367,7 @@ private fun SignedInPortalContent(
             deliveries = deliveries,
             bookings = bookings,
             farmerListings = farmerListings,
+            amcContracts = amcContracts,
             liveScaleGrams = liveScaleGrams,
             hasConnectedScale = hasConnectedScale,
             posCart = posCart,
@@ -375,6 +401,11 @@ private fun SignedInPortalContent(
             onCompleteServiceJobPayment = vm::completeServiceJobPayment,
             onApproveFarmerListing = vm::approveAndBuyFarmerListing,
             onCreateBooking = vm::createBooking,
+            onSaveAmc = vm::saveAmcContract,
+            onGenerateAmcFeeInvoice = { contract, pm -> vm.generateAmcFeeInvoice(contract, pm) },
+            onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
+            onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
+            onDeleteAmc = vm::deleteAmcContract,
             onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = true) }
         )
 
@@ -385,6 +416,7 @@ private fun SignedInPortalContent(
             inventory = inventory,
             deliveries = deliveries,
             bookings = bookings,
+            amcContracts = amcContracts,
             transactions = transactions,
             snackbarHostState = snackbarHostState,
             navigateToHistoryTrigger = navigateToHistoryTrigger,
@@ -402,6 +434,11 @@ private fun SignedInPortalContent(
                 vm.submitFarmerSellCart(false, PaymentMode.CASH)
             },
             onCreateBooking = vm::createBooking,
+            onSaveAmc = vm::saveAmcContract,
+            onGenerateAmcFeeInvoice = { contract, pm -> vm.generateAmcFeeInvoice(contract, pm) },
+            onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
+            onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
+            onDeleteAmc = vm::deleteAmcContract,
             onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) }
         )
 
@@ -415,6 +452,7 @@ private fun SignedInPortalContent(
             deliveries = deliveries,
             farmerListings = farmerListings,
             bookings = bookings,
+            amcContracts = amcContracts,
             transactions = transactions,
             snackbarHostState = snackbarHostState,
             navigateToHistoryTrigger = navigateToHistoryTrigger,
@@ -434,7 +472,14 @@ private fun SignedInPortalContent(
             onSubmitFarmerSellCart = vm::submitFarmerSellCart,
             onCreateBooking = vm::createBooking,
             onCancelBooking = { b -> vm.updateServiceBooking(b.copy(statusName = BookingStatus.CANCELLED.name)) },
-            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) }
+            onSaveAmc = vm::saveAmcContract,
+            onGenerateAmcFeeInvoice = { contract, pm -> vm.generateAmcFeeInvoice(contract, pm) },
+            onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
+            onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
+            onDeleteAmc = vm::deleteAmcContract,
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) },
+            storeSyncCode = storeSyncCode,
+            onSyncProfileToStore = vm::syncCurrentUserProfileToStore
         )
     }
 

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.PreferencesManager
 import com.example.data.model.AppLang
 import com.example.data.model.BookingStatus
 import com.example.data.model.CartLineItem
@@ -78,6 +80,8 @@ import com.example.data.model.ProduceStatus
 import com.example.data.model.RankMetric
 import com.example.data.model.RankPeriod
 import com.example.data.model.ServiceBookingEntity
+import com.example.data.model.StoreSyncLinkState
+import com.example.data.model.StoreSyncLinkStatus
 import com.example.data.model.TransactionEntity
 import com.example.data.model.TransactionType
 import com.example.data.model.UserEntity
@@ -104,6 +108,11 @@ fun AdminPeopleLedgersScreen(
     transactions: List<TransactionEntity>,
     bookings: List<ServiceBookingEntity>,
     farmerListings: List<FarmerSellListingEntity>,
+    storeSyncCode: String = PreferencesManager.DEFAULT_STORE_CODE,
+    storeSyncLinkState: StoreSyncLinkState = StoreSyncLinkState(),
+    pendingRemoteSyncCount: Int = 0,
+    onUpdateStoreSyncCode: (String, Boolean) -> Unit = { _, _ -> },
+    onSyncRemoteCustomersNow: () -> Unit = {},
     onSaveUser: (String?, String, String, String, String, UserRole) -> Unit,
     onDeleteUser: (String) -> Unit,
     onViewInvoice: (TransactionEntity) -> Unit,
@@ -114,6 +123,8 @@ fun AdminPeopleLedgersScreen(
 ) {
     var selectedSection by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    val effectiveSyncCode = storeSyncLinkState.activeCode.ifBlank { storeSyncCode }
+    var syncCodeInput by remember(effectiveSyncCode) { mutableStateOf(effectiveSyncCode) }
     var userEditorRoleDefault by remember { mutableStateOf<UserRole?>(null) }
     var editingUser by remember { mutableStateOf<UserEntity?>(null) }
     var vendorPurchaseTarget by remember { mutableStateOf<UserEntity?>(null) }
@@ -183,6 +194,104 @@ fun AdminPeopleLedgersScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        if (selectedSection == 0) {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("admin_remote_sync_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = S.t(
+                                lang,
+                                "Multi-Phone Customer Sync ($effectiveSyncCode)",
+                                "अन्य Android फोन ग्राहक सिंक ($effectiveSyncCode)"
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val (badgeText, badgeTone) = when (storeSyncLinkState.status) {
+                            StoreSyncLinkStatus.CONFLICT -> S.t(lang, "Code Conflict", "कोड टकराव") to BadgeTone.WARNING
+                            StoreSyncLinkStatus.ERROR -> S.t(lang, "Sync Error", "सिंक त्रुटि") to BadgeTone.DANGER
+                            StoreSyncLinkStatus.LINKING -> S.t(lang, "Linking...", "लिंक हो रहा है...") to BadgeTone.NEUTRAL
+                            StoreSyncLinkStatus.LINKED -> if (pendingRemoteSyncCount > 0) {
+                                S.t(lang, "$pendingRemoteSyncCount New Pending", "$pendingRemoteSyncCount नए लंबित") to BadgeTone.WARNING
+                            } else {
+                                S.t(lang, "Linked: $effectiveSyncCode", "लिंक: $effectiveSyncCode") to BadgeTone.SUCCESS
+                            }
+                        }
+                        StatusBadge(
+                            text = badgeText,
+                            tone = badgeTone
+                        )
+                    }
+                    if (storeSyncLinkState.message.isNotBlank()) {
+                        Text(
+                            text = storeSyncLinkState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("admin_sync_error_text")
+                        )
+                    } else {
+                        Text(
+                            text = S.t(
+                                lang,
+                                "Share '$effectiveSyncCode' on new customer Android phones in Create Profile -> Shop Sync Code.",
+                                "नए ग्राहक के Android फोन में Create Profile -> शॉप सिंक कोड में '$effectiveSyncCode' डालें।"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = syncCodeInput,
+                            onValueChange = { syncCodeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } },
+                            label = { Text(S.t(lang, "Shop Sync Code", "शॉप सिंक कोड")) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_sync_code_input")
+                        )
+                        OutlinedButton(
+                            onClick = { onUpdateStoreSyncCode(syncCodeInput, true) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_save_sync_code_btn")
+                        ) {
+                            Text(S.t(lang, "Link", "लिंक"))
+                        }
+                        FilledTonalButton(
+                            onClick = onSyncRemoteCustomersNow,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_sync_remote_customers_btn")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(S.t(lang, "Sync", "सिंक"))
+                        }
+                    }
+                }
+            }
+        }
 
         when (selectedSection) {
             0 -> CustomersAndFarmersLedgerTab(

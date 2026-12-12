@@ -6,12 +6,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.PreferencesManager
 import com.example.data.model.AmcContractEntity
+import com.example.data.model.AmcContractHelper
+import com.example.data.model.AmcContractStatus
 import com.example.data.model.AppLang
 import com.example.data.model.BankAccountEntity
 import com.example.data.model.BankVaultConfig
+import com.example.data.model.BarcodeLabelCalculator
+import com.example.data.model.BarcodePrintSpec
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
 import com.example.data.model.CartLineItem
+import com.example.data.model.ColdStorageDateHelper
 import com.example.data.model.ConnectionStatus
 import com.example.data.model.DeliveryStatus
 import com.example.data.model.FarmerSellListingEntity
@@ -27,7 +32,12 @@ import com.example.data.model.OtpSessionState
 import com.example.data.model.PaymentMode
 import com.example.data.model.PrintSettings
 import com.example.data.model.ServiceBookingEntity
+import com.example.data.model.SharedStoreRegistrationEntity
+import com.example.data.model.SharedSyncResult
 import com.example.data.model.StoreConfigEntity
+import com.example.data.model.StoreSyncCodeHelper
+import com.example.data.model.StoreSyncLinkState
+import com.example.data.model.StoreSyncLinkStatus
 import com.example.data.model.TimeSlot
 import com.example.data.model.TransactionEntity
 import com.example.data.model.TransactionType
@@ -38,6 +48,7 @@ import com.example.data.model.VaultLedgerEntryEntity
 import com.example.data.model.VehicleSubType
 import com.example.data.repository.AssignmentAlertPayload
 import com.example.data.repository.ErpRepository
+import com.example.data.repository.StoreCodeConflictException
 import com.example.util.HardwareBridge
 import com.example.util.PdfPrintShareHelper
 import com.example.util.S
@@ -53,11 +64,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
@@ -176,6 +190,25 @@ class MainViewModel(
     val bankAccounts: StateFlow<List<BankAccountEntity>> =
         repo.observeBankAccounts(currentUserId).toSafeListStateFlow("bank_accounts")
 
+    val storeSyncCode: StateFlow<String> = prefs.storeSyncCodeFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        PreferencesManager.DEFAULT_STORE_CODE
+    )
+
+    val incomingSharedRegistrations: StateFlow<List<SharedStoreRegistrationEntity>> =
+        repo.observeIncomingSharedRegistrations(currentUserId).toSafeListStateFlow("shared_store_registrations")
+
+    private val _storeSyncLinkState = MutableStateFlow(
+        StoreSyncLinkState(
+            status = StoreSyncLinkStatus.LINKING,
+            activeCode = PreferencesManager.DEFAULT_STORE_CODE
+        )
+    )
+    val storeSyncLinkState: StateFlow<StoreSyncLinkState> = _storeSyncLinkState.asStateFlow()
+
+    private val remoteSyncMutex = Mutex()
+
     private val _currentUser = MutableStateFlow<UserEntity?>(null)
     val currentUser: StateFlow<UserEntity?> = _currentUser.asStateFlow()
 
@@ -286,6 +319,166 @@ class MainViewModel(
                     }
                 }
         }
+        viewModelScope.launch {
+            storeConfigState.collect { state ->
+                val savedCode = (state as? UiState.Success)?.data?.storeSyncCode
+                    ?.trim()?.uppercase()?.takeIf { it.length >= 3 }
+                if (savedCode != null && _currentUser.value?.role == UserRole.ADMIN) {
+                    val currentLocal = runCatching { prefs.storeSyncCodeFlow.first() }.getOrNull()
+                    if (currentLocal != savedCode) {
+                        prefs.setStoreSyncCode(savedCode)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            combine(_currentUser, storeSyncCode) { user, code ->
+                (user?.role == UserRole.ADMIN) to code
+            }
+                .distinctUntilChanged()
+                .collect { (isAdmin, code) ->
+                    if (isAdmin && code.isNotBlank()) {
+                        val linkRes = linkAdminDirectory(
+                            requestedCode = code,
+                            allowAutoSwitchOnDefaultConflict = true,
+                            notifyOnAutoSwitch = true
+                        )
+                        if (linkRes.isSuccess) {
+                            performSharedRegistrationSync(silentIfNone = true)
+                        }
+                    }
+                }
+        }
+        viewModelScope.launch {
+            combine(_currentUser, incomingSharedRegistrations) { user, pending ->
+                (user?.role == UserRole.ADMIN) to pending.filter { !it.syncedByAdmin }
+            }
+                .collect { (isAdmin, unsynced) ->
+                    if (isAdmin && unsynced.isNotEmpty()) {
+                        performSharedRegistrationSync(
+                            silentIfNone = true,
+                            prefetchedPending = unsynced
+                        )
+                    }
+                }
+        }
+    }
+
+    private suspend fun linkAdminDirectory(
+        requestedCode: String,
+        allowAutoSwitchOnDefaultConflict: Boolean,
+        notifyOnAutoSwitch: Boolean
+    ): Result<String> {
+        val cleanRequested = StoreSyncCodeHelper.normalize(requestedCode)
+        _storeSyncLinkState.value = StoreSyncLinkState(
+            status = StoreSyncLinkStatus.LINKING,
+            activeCode = cleanRequested
+        )
+        val result = withContext(Dispatchers.IO) {
+            repo.publishStoreDirectoryAsAdmin(
+                storeCode = cleanRequested,
+                allowAutoSwitchOnDefaultConflict = allowAutoSwitchOnDefaultConflict
+            )
+        }
+        result.onSuccess { resolvedCode ->
+            _storeSyncLinkState.value = StoreSyncLinkState(
+                status = StoreSyncLinkStatus.LINKED,
+                activeCode = resolvedCode,
+                message = ""
+            )
+            if (notifyOnAutoSwitch && resolvedCode != cleanRequested) {
+                showMessage(
+                    S.t(
+                        language.value,
+                        "Code '$cleanRequested' was claimed by another account. Your unique Shop Sync Code is now '$resolvedCode' — share '$resolvedCode' with new customer phones.",
+                        "'$cleanRequested' पहले से दूसरे खाते से जुड़ा था। आपका नया शॉप सिंक कोड '$resolvedCode' है — नए ग्राहक फोन में '$resolvedCode' डालें।"
+                    )
+                )
+            }
+        }.onFailure { err ->
+            val lang = language.value
+            val status = if (err is StoreCodeConflictException) {
+                StoreSyncLinkStatus.CONFLICT
+            } else {
+                StoreSyncLinkStatus.ERROR
+            }
+            val msg = if (err is StoreCodeConflictException) {
+                S.t(
+                    lang,
+                    "Code '${err.code}' is linked to another Google account. Enter a unique Shop Sync Code and tap Link.",
+                    "कोड '${err.code}' दूसरे Google खाते से लिंक है। कोई नया शॉप सिंक कोड लिखकर Link दबाएँ।"
+                )
+            } else {
+                err.localizedMessage ?: S.t(lang, "Failed to link Shop Sync Code", "शॉप सिंक कोड लिंक नहीं हो सका")
+            }
+            _storeSyncLinkState.value = StoreSyncLinkState(
+                status = status,
+                activeCode = cleanRequested,
+                message = msg
+            )
+        }
+        return result
+    }
+
+    private suspend fun performSharedRegistrationSync(
+        silentIfNone: Boolean,
+        prefetchedPending: List<SharedStoreRegistrationEntity>? = null
+    ): Result<SharedSyncResult> = remoteSyncMutex.withLock {
+        val lang = language.value
+        val fetchResult = withContext(Dispatchers.IO) {
+            repo.fetchPendingSharedRegistrations(currentUserId)
+        }
+        val serverPending = fetchResult.getOrNull().orEmpty()
+        val combinedPending = (serverPending + prefetchedPending.orEmpty())
+            .filter { !it.syncedByAdmin }
+            .distinctBy { it.registrationId }
+
+        if (combinedPending.isEmpty()) {
+            val activeCode = _storeSyncLinkState.value.activeCode.ifBlank { storeSyncCode.value }
+            if (fetchResult.isFailure && !silentIfNone) {
+                val err = fetchResult.exceptionOrNull()
+                showMessage(err?.localizedMessage ?: S.t(lang, "Failed to check remote registrations", "दूरस्थ ग्राहक जाँच विफल"))
+                return@withLock Result.failure(err ?: IllegalStateException("Sync failed"))
+            }
+            if (!silentIfNone) {
+                showMessage(
+                    S.t(
+                        lang,
+                        "No pending remote registrations for Shop Sync Code '$activeCode'.",
+                        "शॉप सिंक कोड '$activeCode' पर कोई नया लंबित ग्राहक नहीं मिला।"
+                    )
+                )
+            }
+            return@withLock Result.success(SharedSyncResult())
+        }
+
+        val syncResult = withContext(Dispatchers.IO) {
+            repo.syncIncomingSharedRegistrations(currentUserId, combinedPending)
+        }
+        syncResult.onSuccess { res ->
+            if (res.importedCount > 0) {
+                showMessage(
+                    S.t(
+                        lang,
+                        "Synced ${res.importedCount} new remote customer(s) into Admin list!",
+                        "${res.importedCount} नए दूरस्थ ग्राहक एडमिन सूची में जुड़ गए!"
+                    )
+                )
+            } else if (!silentIfNone) {
+                showMessage(
+                    S.t(
+                        lang,
+                        "Linked ${res.linkedExistingCount} existing customer record(s) (already in Admin list).",
+                        "${res.linkedExistingCount} ग्राहक पहले से एडमिन सूची में मौजूद थे, सिंक अपडेट हो गया।"
+                    )
+                )
+            }
+        }.onFailure { err ->
+            if (!silentIfNone) {
+                showMessage(err.localizedMessage ?: "Remote sync failed")
+            }
+        }
+        syncResult
     }
 
     fun toggleLanguage() {
@@ -357,6 +550,18 @@ class MainViewModel(
             _currentUser.value = user
             _loginOtpSession.value = OtpSessionState()
             _isVaultUnlocked.value = false
+            if (user.role == UserRole.ADMIN) {
+                launch {
+                    val linkRes = linkAdminDirectory(
+                        requestedCode = storeSyncCode.value,
+                        allowAutoSwitchOnDefaultConflict = true,
+                        notifyOnAutoSwitch = true
+                    )
+                    if (linkRes.isSuccess) {
+                        performSharedRegistrationSync(silentIfNone = true)
+                    }
+                }
+            }
             showMessage(S.t(lang, "Welcome, ${user.name} (${user.uniqueId})", "स्वागत है, ${user.name} (${user.uniqueId})"))
         }
     }
@@ -399,12 +604,96 @@ class MainViewModel(
         }
     }
 
+    fun updateStoreSyncCode(code: String, publishAsAdmin: Boolean = false) {
+        viewModelScope.launch {
+            val clean = StoreSyncCodeHelper.normalize(code)
+            prefs.setStoreSyncCode(clean)
+            if (publishAsAdmin && _currentUser.value?.role == UserRole.ADMIN) {
+                linkAdminDirectory(
+                    requestedCode = clean,
+                    allowAutoSwitchOnDefaultConflict = false,
+                    notifyOnAutoSwitch = false
+                )
+                    .onSuccess { resolved ->
+                        showMessage(
+                            S.t(
+                                language.value,
+                                "Shop Sync Code '$resolved' linked! New Android device registrations will sync to Admin.",
+                                "शॉप सिंक कोड '$resolved' जुड़ गया! नए Android फोन से पंजीकृत ग्राहक एडमिन में दिखेंगे।"
+                            )
+                        )
+                        performSharedRegistrationSync(silentIfNone = true)
+                    }
+                    .onFailure { err ->
+                        showMessage(
+                            _storeSyncLinkState.value.message.ifBlank {
+                                err.localizedMessage ?: "Failed to publish Shop Sync Code"
+                            }
+                        )
+                    }
+            }
+        }
+    }
+
+    fun syncSharedCustomersNow() {
+        viewModelScope.launch {
+            val user = _currentUser.value
+            if (user?.role != UserRole.ADMIN) return@launch
+            val linkResult = linkAdminDirectory(
+                requestedCode = storeSyncCode.value,
+                allowAutoSwitchOnDefaultConflict = true,
+                notifyOnAutoSwitch = true
+            )
+            if (linkResult.isFailure) {
+                showMessage(
+                    _storeSyncLinkState.value.message.ifBlank {
+                        linkResult.exceptionOrNull()?.localizedMessage ?: "Shop Sync Code link failed"
+                    }
+                )
+                return@launch
+            }
+            performSharedRegistrationSync(silentIfNone = false)
+        }
+    }
+
+    fun syncCurrentUserProfileToStore(storeCode: String = storeSyncCode.value) {
+        viewModelScope.launch {
+            val lang = language.value
+            val user = _currentUser.value ?: return@launch
+            if (user.role == UserRole.ADMIN) return@launch
+            val clean = StoreSyncCodeHelper.normalize(storeCode)
+            prefs.setStoreSyncCode(clean)
+            withContext(Dispatchers.IO) {
+                repo.submitSharedRegistration(user = user, storeCode = clean)
+            }
+                .onSuccess {
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Profile synced to Store '$clean'! Master Admin will see it immediately.",
+                            "प्रोफ़ाइल स्टोर '$clean' पर सिंक हो गया! मास्टर एडमिन सूची में तुरंत दिखेगा।"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(
+                        err.localizedMessage ?: S.t(
+                            lang,
+                            "Could not sync to '$clean'. Check Admin's Shop Sync Code.",
+                            "'$clean' से सिंक नहीं हो सका। मास्टर एडमिन का शॉप सिंक कोड जाँचें।"
+                        )
+                    )
+                }
+        }
+    }
+
     fun completeRegistration(
         name: String,
         mobile: String,
         address: String,
         role: UserRole,
         enteredOtp: String,
+        storeCode: String = storeSyncCode.value,
         autoSignIn: Boolean = true,
         onSuccess: (UserEntity) -> Unit = {}
     ) {
@@ -428,20 +717,33 @@ class MainViewModel(
                 showMessage(S.t(lang, "Incorrect 4-digit OTP", "गलत 4-अंकीय OTP"))
                 return@launch
             }
-            repo.registerUser(name, digits, address, role)
-                .onSuccess { created ->
+            val cleanCode = StoreSyncCodeHelper.normalize(storeCode)
+            prefs.setStoreSyncCode(cleanCode)
+            repo.registerUserWithSyncOutcome(name, digits, address, role, storeCode = cleanCode)
+                .onSuccess { outcome ->
+                    val created = outcome.user
                     _regOtpSession.value = OtpSessionState()
                     if (autoSignIn && role != UserRole.VENDOR) {
                         prefs.setCurrentUserId(created.uniqueId)
                         _currentUser.value = created
                     }
-                    showMessage(
-                        S.t(
-                            lang,
-                            "Profile created! Unique ID: ${created.uniqueId}",
-                            "प्रोफ़ाइल बन गया! यूनिक ID: ${created.uniqueId}"
+                    if (outcome.sharedSynced) {
+                        showMessage(
+                            S.t(
+                                lang,
+                                "Profile created (${created.uniqueId}) & synced to store '${outcome.resolvedStoreCode}'!",
+                                "प्रोफ़ाइल बन गया (${created.uniqueId}) और स्टोर '${outcome.resolvedStoreCode}' में सिंक हो गया!"
+                            )
                         )
-                    )
+                    } else {
+                        showMessage(
+                            S.t(
+                                lang,
+                                "Profile created (${created.uniqueId}), but store sync pending: ${outcome.syncWarning ?: "Code '${outcome.resolvedStoreCode}' not linked yet"}.",
+                                "प्रोफ़ाइल बन गया (${created.uniqueId}), पर एडमिन सिंक बाकी है: ${outcome.syncWarning ?: "कोड '${outcome.resolvedStoreCode}' अभी लिंक नहीं है"}।"
+                            )
+                        )
+                    }
                     onSuccess(created)
                 }
                 .onFailure { err ->
@@ -1247,23 +1549,161 @@ class MainViewModel(
 
     // ==================== AMC, HARDWARE & FINANCIAL VAULT ====================
 
+    private fun resolveCustomerAddressForContract(contract: AmcContractEntity): String {
+        if (contract.customerAddress.isNotBlank()) return contract.customerAddress
+        val cleanMob = contract.customerMobile.filter { it.isDigit() }.takeLast(10)
+        val matched = users.value.firstOrNull { u ->
+            (contract.customerId.isNotBlank() && u.uniqueId.equals(contract.customerId, ignoreCase = true)) ||
+                (cleanMob.length == 10 && u.mobile.filter { it.isDigit() }.takeLast(10) == cleanMob)
+        } ?: _currentUser.value?.takeIf { u ->
+            (contract.customerId.isNotBlank() && u.uniqueId.equals(contract.customerId, ignoreCase = true)) ||
+                (cleanMob.length == 10 && u.mobile.filter { it.isDigit() }.takeLast(10) == cleanMob)
+        }
+        return matched?.address?.takeIf { it.isNotBlank() } ?: "Mahuli Chauk"
+    }
+
     fun saveAmcContract(contract: AmcContractEntity, isNew: Boolean) {
         viewModelScope.launch {
-            val finalContract = if (isNew || contract.contractId.isBlank()) {
-                contract.copy(contractId = "AMC-${System.currentTimeMillis().toString().takeLast(5)}")
+            val resolvedAddr = resolveCustomerAddressForContract(contract)
+            val withDefaults = contract.copy(
+                customerAddress = contract.customerAddress.ifBlank { resolvedAddr },
+                routineServiceDate = contract.routineServiceDate.ifBlank { contract.startDate }
+            )
+            val finalContract = if (isNew || withDefaults.contractId.isBlank()) {
+                withDefaults.copy(contractId = "AMC-${System.currentTimeMillis().toString().takeLast(5)}")
             } else {
-                contract
+                withDefaults
             }
             repo.upsertAmcContract(finalContract)
-                .onSuccess { showMessage(S.t(language.value, "AMC Contract saved", "AMC अनुबंध सेव किया गया")) }
+                .onSuccess {
+                    val msg = when {
+                        finalContract.status == AmcContractStatus.APPROVED_ACTIVE ->
+                            S.t(language.value, "AMC approved & saved to customer account", "AMC स्वीकृत व ग्राहक खाते में सेव किया गया")
+                        finalContract.termsAccepted ->
+                            S.t(language.value, "AMC terms accepted & sent to Master Admin", "AMC शर्तें स्वीकार कर मास्टर एडमिन को भेजा गया")
+                        else ->
+                            S.t(language.value, "AMC draft saved (awaiting customer acceptance)", "AMC ड्राफ्ट सेव किया गया (ग्राहक स्वीकृति लंबित)")
+                    }
+                    showMessage(msg)
+                }
                 .onFailure { err -> showMessage(err.localizedMessage ?: "Failed to save AMC") }
         }
     }
 
+    fun approveAmcContract(contract: AmcContractEntity) {
+        viewModelScope.launch {
+            if (!contract.termsAccepted) {
+                showMessage(
+                    S.t(
+                        language.value,
+                        "Customer must accept Terms & Conditions before Master Admin approval.",
+                        "मास्टर एडमिन की स्वीकृति से पहले ग्राहक द्वारा नियम स्वीकार करना आवश्यक है।"
+                    )
+                )
+                return@launch
+            }
+            val today = ColdStorageDateHelper.todayIsoDate()
+            val resolvedAddr = resolveCustomerAddressForContract(contract)
+            val approved = contract.copy(
+                customerAddress = contract.customerAddress.ifBlank { resolvedAddr },
+                routineServiceDate = contract.routineServiceDate.ifBlank { contract.startDate },
+                active = true,
+                statusName = AmcContractStatus.APPROVED_ACTIVE.name,
+                termsAccepted = true,
+                acceptedAt = contract.acceptedAt.ifBlank { today }
+            )
+            repo.upsertAmcContract(approved)
+                .onSuccess {
+                    showMessage(
+                        S.t(
+                            language.value,
+                            "AMC ${contract.contractId} approved & saved to ${contract.customerName}'s account",
+                            "AMC ${contract.contractId} स्वीकृत व ${contract.customerName} के खाते में सेव हुआ"
+                        )
+                    )
+                }
+                .onFailure { err -> showMessage(err.localizedMessage ?: "Approve AMC failed") }
+        }
+    }
+
+    fun generateAmcFeeInvoice(
+        contract: AmcContractEntity,
+        paymentMode: PaymentMode = contract.paymentMode,
+        extraNotes: String = ""
+    ) {
+        viewModelScope.launch {
+            val lang = language.value
+            val handler = _currentUser.value ?: UserEntity(
+                uniqueId = contract.customerId.ifBlank { "COUNTER" },
+                name = contract.customerName.ifBlank { "Customer" },
+                mobile = contract.customerMobile,
+                address = resolveCustomerAddressForContract(contract),
+                roleName = UserRole.CUSTOMER.name
+            )
+            val resolvedAddr = resolveCustomerAddressForContract(contract)
+            repo.generateAmcFeeInvoice(
+                contract = contract,
+                resolvedCustomerAddress = resolvedAddr,
+                handledBy = handler,
+                paymentMode = paymentMode,
+                storeGstin = gstNumber.value,
+                extraNotes = extraNotes
+            )
+                .onSuccess { tx ->
+                    openInvoiceModal(tx, showDualActions = true)
+                    showMessage(
+                        S.t(
+                            lang,
+                            "AMC Fee Invoice ${tx.invoiceNo} ready (Print / PDF / WhatsApp)!",
+                            "AMC शुल्क बिल ${tx.invoiceNo} तैयार है (प्रिंट / PDF / WhatsApp)!"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: "Failed to generate AMC fee invoice")
+                }
+        }
+    }
+
+    fun printAmcWithTerms(context: Context, contract: AmcContractEntity) {
+        val resolvedAddr = resolveCustomerAddressForContract(contract)
+        PdfPrintShareHelper.printAmcWithTerms(
+            context = context,
+            contract = contract,
+            customerAddress = resolvedAddr,
+            gstNumber = gstNumber.value,
+            lang = language.value,
+            settings = printSettings.value
+        )
+    }
+
+    fun shareAmcWithTermsPdf(context: Context, contract: AmcContractEntity) {
+        val resolvedAddr = resolveCustomerAddressForContract(contract)
+        PdfPrintShareHelper.shareAmcWithTermsPdf(
+            context = context,
+            contract = contract,
+            customerAddress = resolvedAddr,
+            gstNumber = gstNumber.value,
+            lang = language.value,
+            settings = printSettings.value
+        )
+    }
+
     fun deleteAmcContract(contractId: String) {
         viewModelScope.launch {
+            val existing = amcContracts.value.firstOrNull { it.contractId == contractId }
+            if (existing != null && !AmcContractHelper.hasContractEnded(existing)) {
+                showMessage(
+                    S.t(
+                        language.value,
+                        "AMC can only be deleted after contract end date (${existing.endDate}).",
+                        "AMC अनुबंध केवल समाप्ति तिथि (${existing.endDate}) बीतने के बाद ही हटाया जा सकता है।"
+                    )
+                )
+                return@launch
+            }
             repo.deleteAmcContract(contractId)
-                .onSuccess { showMessage(S.t(language.value, "AMC Contract deleted", "AMC अनुबंध हटाया गया")) }
+                .onSuccess { showMessage(S.t(language.value, "Expired AMC Contract deleted", "समाप्त AMC अनुबंध हटाया गया")) }
                 .onFailure { err -> showMessage(err.localizedMessage ?: "Delete AMC failed") }
         }
     }
@@ -1287,17 +1727,34 @@ class MainViewModel(
     }
 
     fun printInventoryBarcodes(context: Context, item: InventoryItemEntity, copies: Int = 1) {
-        val count = copies.coerceIn(1, 100)
-        val lines = List(count) {
-            CartLineItem(
-                itemId = item.itemId,
-                itemName = item.nameEn,
-                itemNameHi = item.nameHi,
-                unitName = item.unit.name,
-                quantity = 1.0,
-                rate = item.sellingPrice,
-                rateLocked = item.isFixedPrice,
-                manualEntry = false
+        printInventoryBarcodeBatch(
+            context = context,
+            specs = listOf(
+                BarcodePrintSpec(
+                    item = item,
+                    quantity = 1.0,
+                    selectedUnit = item.unit,
+                    copies = copies
+                )
+            )
+        )
+    }
+
+    fun printInventoryBarcodeBatch(context: Context, specs: List<BarcodePrintSpec>) {
+        if (specs.isEmpty()) return
+        val requestedTotal = specs.sumOf { it.safeCopies }
+        val lines = BarcodeLabelCalculator.expandBatchToCartLines(
+            specs = specs,
+            maxTotalLabels = BarcodeLabelCalculator.MAX_BATCH_LABELS
+        )
+        if (lines.isEmpty()) return
+        if (requestedTotal > BarcodeLabelCalculator.MAX_BATCH_LABELS) {
+            showMessage(
+                S.t(
+                    language.value,
+                    "Printing first ${BarcodeLabelCalculator.MAX_BATCH_LABELS} barcode labels (batch limit).",
+                    "एक बार में अधिकतम ${BarcodeLabelCalculator.MAX_BATCH_LABELS} बारकोड लेबल प्रिंट किए जा रहे हैं।"
+                )
             )
         }
         PdfPrintShareHelper.printBarcodeLabels(

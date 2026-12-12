@@ -1,7 +1,12 @@
 package com.example
 
+import com.example.data.model.AmcContractEntity
+import com.example.data.model.AmcContractHelper
+import com.example.data.model.AmcContractStatus
 import com.example.data.model.AppLang
 import com.example.data.model.BankAccountEntity
+import com.example.data.model.BarcodeLabelCalculator
+import com.example.data.model.BarcodePrintSpec
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
 import com.example.data.model.BuyingFromSource
@@ -25,8 +30,15 @@ import com.example.data.model.PaymentMode
 import com.example.data.model.PrintPageSize
 import com.example.data.model.PrintPaperCategory
 import com.example.data.model.PrintSettings
+import com.example.data.model.RegistrationOutcome
 import com.example.data.model.ServiceBookingEntity
+import com.example.data.model.SharedStoreRegistrationEntity
+import com.example.data.model.SharedSyncResult
 import com.example.data.model.StoreConfigEntity
+import com.example.data.model.StoreDirectoryEntity
+import com.example.data.model.StoreSyncCodeHelper
+import com.example.data.model.StoreSyncLinkState
+import com.example.data.model.StoreSyncLinkStatus
 import com.example.data.model.TransactionEntity
 import com.example.data.model.TransactionType
 import com.example.data.model.UnitConversionHelper
@@ -41,6 +53,7 @@ import com.example.ui.components.UserInvoiceHistoryHelper
 import com.example.ui.components.buildColdStorageBookingPayload
 import com.example.ui.components.buildColdStorageMultiItemBookingPayload
 import com.example.ui.components.buildMeasureUnitDropdownOptions
+import com.example.data.remote.GoogleServicesJsonParser
 import com.example.ui.components.buildPrintPageSizeDropdownOptions
 import com.example.ui.screens.auth.classifyGoogleSignInError
 import com.example.ui.viewmodel.PostBillActionType
@@ -824,6 +837,271 @@ class ExampleUnitTest {
             RuntimeException("Network timeout")
         )
         assertEquals("Network timeout", genericError)
+    }
+
+    @Test
+    fun `googleServicesJsonParser extracts matching package config and web client id`() {
+        val sampleJson = """
+            {
+              "project_info": {
+                "project_number": "123456789",
+                "project_id": "demo-project-id",
+                "storage_bucket": "demo-project-id.firebasestorage.app"
+              },
+              "client": [
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:123456789:android:other",
+                    "android_client_info": { "package_name": "com.other.app" }
+                  },
+                  "oauth_client": [
+                    { "client_id": "123-other.apps.googleusercontent.com", "client_type": 3 }
+                  ],
+                  "api_key": [{ "current_key": "other-key" }]
+                },
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:123456789:android:target",
+                    "android_client_info": { "package_name": "com.aistudio.ayamsupershop.mhlckv" }
+                  },
+                  "oauth_client": [
+                    { "client_id": "123-android.apps.googleusercontent.com", "client_type": 1 },
+                    { "client_id": "123-webclient.apps.googleusercontent.com", "client_type": 3 }
+                  ],
+                  "api_key": [{ "current_key": "target-api-key" }]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = GoogleServicesJsonParser.parse(sampleJson, "com.aistudio.ayamsupershop.mhlckv").getOrThrow()
+        assertEquals("demo-project-id", parsed.projectId)
+        assertEquals("1:123456789:android:target", parsed.applicationId)
+        assertEquals("target-api-key", parsed.apiKey)
+        assertEquals("123-webclient.apps.googleusercontent.com", parsed.webClientId)
+        assertEquals("123456789", parsed.gcmSenderId)
+        assertEquals("demo-project-id.firebasestorage.app", parsed.storageBucket)
+
+        assertTrue(GoogleServicesJsonParser.parse("{ }", "com.aistudio.ayamsupershop.mhlckv").isFailure)
+        assertTrue(GoogleServicesJsonParser.parse("", "com.aistudio.ayamsupershop.mhlckv").isFailure)
+    }
+
+    @Test
+    fun `barcode label calculator computes Qty Weight No prices and expands multi-item multi-copy batches`() {
+        val wheat = InventoryItemEntity(
+            itemId = "ITM-WHT",
+            barcode = "8901000000011",
+            nameEn = "Sharbati Wheat",
+            nameHi = "शरबती गेहूँ",
+            unitName = MeasureUnit.KILOGRAMS.name,
+            sellingPrice = 45.0
+        )
+        val bulb = InventoryItemEntity(
+            itemId = "ITM-BLB",
+            barcode = "8901000000022",
+            nameEn = "LED Bulb",
+            nameHi = "एलईडी बल्ब",
+            unitName = MeasureUnit.NO.name,
+            sellingPrice = 110.0
+        )
+        val oil = InventoryItemEntity(
+            itemId = "ITM-OIL",
+            barcode = "8901000000033",
+            nameEn = "Mustard Oil",
+            nameHi = "सरसों तेल",
+            unitName = MeasureUnit.LTR.name,
+            sellingPrice = 160.0
+        )
+
+        // Sub-unit precision check: 500 gram of ₹45/kg MUST be ₹22.50 (no premature rounding to ₹0.05/g)
+        assertEquals(22.50, BarcodeLabelCalculator.calculateLabelPrice(wheat, 500.0, MeasureUnit.GRAM), 0.001)
+        // 2.5 kg @ ₹45/kg = ₹112.50
+        assertEquals(112.50, BarcodeLabelCalculator.calculateLabelPrice(wheat, 2.5, MeasureUnit.KILOGRAMS), 0.001)
+        // 1 dozen @ ₹110/No = ₹1320.00
+        assertEquals(1320.0, BarcodeLabelCalculator.calculateLabelPrice(bulb, 1.0, MeasureUnit.DOZEN), 0.001)
+        // 250 ml @ ₹160/Ltr = ₹40.00
+        assertEquals(40.0, BarcodeLabelCalculator.calculateLabelPrice(oil, 250.0, MeasureUnit.ML), 0.001)
+
+        // Multi-item batch with multiple copies of the same item
+        val specs = listOf(
+            BarcodePrintSpec(item = wheat, quantity = 500.0, selectedUnit = MeasureUnit.GRAM, copies = 3),
+            BarcodePrintSpec(item = bulb, quantity = 2.0, selectedUnit = MeasureUnit.NO, copies = 2)
+        )
+        val expanded = BarcodeLabelCalculator.expandBatchToCartLines(specs)
+        assertEquals(5, expanded.size)
+
+        val wheatLabels = expanded.filter { it.itemId == "ITM-WHT" }
+        assertEquals(3, wheatLabels.size)
+        assertEquals(MeasureUnit.GRAM, wheatLabels.first().unit)
+        assertEquals(500.0, wheatLabels.first().quantity, 0.001)
+        assertEquals(22.50, wheatLabels.first().lineTotal, 0.01)
+        assertEquals("500 gram | ₹22.50", BarcodeLabelCalculator.buildLabelQuantityPriceText(wheatLabels.first()))
+
+        val bulbLabels = expanded.filter { it.itemId == "ITM-BLB" }
+        assertEquals(2, bulbLabels.size)
+        assertEquals(MeasureUnit.NO, bulbLabels.first().unit)
+        assertEquals(2.0, bulbLabels.first().quantity, 0.001)
+        assertEquals(220.0, bulbLabels.first().lineTotal, 0.01)
+        assertEquals("2 No | ₹220.00", BarcodeLabelCalculator.buildLabelQuantityPriceText(bulbLabels.first()))
+    }
+
+    @Test
+    fun `amc helper provides non-grocery service dropdown, 7 bilingual terms, routine service 2-miss rule, fee invoice, and renewal`() {
+        val cats = AmcContractHelper.serviceBookingCategories()
+        assertEquals(BookingCategory.entries.toList(), cats)
+        assertTrue(cats.contains(BookingCategory.ELECTRICIAN))
+        assertTrue(cats.contains(BookingCategory.TENT_HOUSE))
+        assertTrue(cats.contains(BookingCategory.VEHICLE_BOOKING))
+        assertTrue(cats.contains(BookingCategory.COLD_STORAGE))
+
+        val points = AmcContractHelper.bilingualTermsAndConditions(
+            startDate = "2026-12-10",
+            endDate = "2027-12-10",
+            routineServiceDate = "2027-01-15"
+        )
+        assertTrue(points.size in 5..10)
+        assertEquals(7, points.size)
+        assertTrue(points.all { it.titleEn.isNotBlank() && it.titleHi.isNotBlank() && it.bodyEn.isNotBlank() && it.bodyHi.isNotBlank() })
+        assertEquals(1, points.count { it.isDateSelectionPoint })
+        assertTrue(points.first { it.isDateSelectionPoint }.titleEn.contains("2026-12-10"))
+        assertTrue(points.first { it.isDateSelectionPoint }.titleHi.contains("2027-12-10"))
+        assertEquals(1, points.count { it.isRoutineDatePoint })
+        val routinePoint = points.first { it.isRoutineDatePoint }
+        assertTrue(routinePoint.titleEn.contains("2027-01-15"))
+        assertTrue(routinePoint.bodyEn.contains("more than 2 times"))
+        assertTrue(routinePoint.bodyEn.contains("Service Charges"))
+        assertTrue(routinePoint.bodyEn.contains("Changeable Parts"))
+        assertTrue(routinePoint.bodyHi.contains("दो (2) बार से अधिक"))
+
+        val draftUnaccepted = AmcContractEntity(
+            contractId = "AMC-1",
+            customerId = "CUST-101",
+            customerName = "Ramesh",
+            customerMobile = "9876543210",
+            customerAddress = "Mahuli Chauk, Ward 4",
+            equipmentOrService = BookingCategory.ELECTRICIAN.labelEn,
+            serviceCategoryName = BookingCategory.ELECTRICIAN.name,
+            startDate = "2026-01-01",
+            endDate = "2026-12-31",
+            routineServiceDate = "2026-02-01",
+            missedRoutineCount = 2,
+            contractValue = 1200.0,
+            active = false,
+            statusName = AmcContractStatus.AWAITING_CUSTOMER_ACCEPTANCE.name,
+            termsAccepted = false,
+            paymentModeName = PaymentMode.ONLINE_UPI.name
+        )
+        assertFalse(AmcContractHelper.isSubmittedToMasterAdmin(draftUnaccepted))
+        assertFalse(AmcContractHelper.hasContractEnded(draftUnaccepted, todayIso = "2026-12-31"))
+        assertTrue(AmcContractHelper.hasContractEnded(draftUnaccepted, todayIso = "2027-01-01"))
+        assertFalse(draftUnaccepted.isAmcVoidedByMissedRoutine)
+        assertTrue(draftUnaccepted.copy(missedRoutineCount = 3).isAmcVoidedByMissedRoutine)
+        assertFalse(draftUnaccepted.hasFeesInvoice)
+
+        val customerAccepted = draftUnaccepted.copy(
+            termsAccepted = true,
+            acceptedAt = "2026-12-10",
+            invoiceNo = "INV-AMC-99",
+            feesPaid = true,
+            statusName = AmcContractStatus.PENDING_ADMIN_APPROVAL.name
+        )
+        assertTrue(AmcContractHelper.isSubmittedToMasterAdmin(customerAccepted))
+        assertTrue(customerAccepted.hasFeesInvoice)
+        assertEquals(PaymentMode.ONLINE_UPI, customerAccepted.paymentMode)
+
+        val customerUser = UserEntity(uniqueId = "CUST-101", name = "Ramesh", mobile = "9876543210", roleName = UserRole.CUSTOMER.name)
+        val otherUser = UserEntity(uniqueId = "CUST-999", name = "Other", mobile = "9999999999", roleName = UserRole.CUSTOMER.name)
+        assertEquals(1, AmcContractHelper.filterForUserAccount(listOf(customerAccepted), customerUser).size)
+        assertEquals(0, AmcContractHelper.filterForUserAccount(listOf(customerAccepted), otherUser).size)
+
+        val renewed = AmcContractHelper.buildRenewalDraft(customerAccepted, todayIso = "2026-12-10")
+        assertEquals("", renewed.contractId)
+        assertEquals("2027-01-01", renewed.startDate)
+        assertEquals("2028-01-01", renewed.endDate)
+        assertEquals("2027-01-01", renewed.routineServiceDate)
+        assertEquals(0, renewed.missedRoutineCount)
+        assertEquals("", renewed.invoiceNo)
+        assertFalse(renewed.feesPaid)
+        assertEquals(1, renewed.renewalCount)
+        assertFalse(renewed.termsAccepted)
+        assertEquals(AmcContractStatus.RENEWAL_PENDING, renewed.status)
+
+        val createMap = customerAccepted.toCreateMap()
+        assertFalse(createMap.containsKey("contractId"))
+        assertEquals("ELECTRICIAN", createMap["serviceCategoryName"])
+        assertEquals("Mahuli Chauk, Ward 4", createMap["customerAddress"])
+        assertEquals("2026-02-01", createMap["routineServiceDate"])
+        assertEquals(2, createMap["missedRoutineCount"])
+        assertEquals("INV-AMC-99", createMap["invoiceNo"])
+        assertEquals("ONLINE_UPI", createMap["paymentModeName"])
+        assertEquals(true, createMap["feesPaid"])
+        assertEquals(true, createMap["termsAccepted"])
+        assertEquals("PENDING_ADMIN_APPROVAL", createMap["statusName"])
+    }
+
+    @Test
+    fun `store directory and remote customer registration serialization support multi-device admin sync`() {
+        val dir = StoreDirectoryEntity(
+            storeCode = "AYAM497225",
+            storeName = "AYAM SUPER SHOP",
+            ownerUid = "admin-uid-1"
+        )
+        val dirMap = dir.toCreateMap()
+        assertEquals("AYAM SUPER SHOP", dirMap["storeName"])
+        assertEquals("admin-uid-1", dirMap["ownerUid"])
+
+        val remoteReg = SharedStoreRegistrationEntity(
+            registrationId = "REG-101",
+            storeCode = "ayam497225",
+            storeOwnerUid = "admin-uid-1",
+            submittedByUid = "phone-uid-2",
+            profileId = "",
+            name = "Sunil Kumar",
+            mobile = "9876501234",
+            address = "Mahuli Chauk",
+            roleName = UserRole.CUSTOMER.name,
+            syncedByAdmin = false
+        )
+        val regMap = remoteReg.toCreateMap()
+        assertEquals("AYAM497225", regMap["storeCode"])
+        assertEquals("admin-uid-1", regMap["storeOwnerUid"])
+        assertEquals("phone-uid-2", regMap["submittedByUid"])
+        assertEquals(false, regMap["syncedByAdmin"])
+
+        val syncedUpdate = remoteReg.toAdminSyncedUpdateMap("CUST-012")
+        assertEquals("CUST-012", syncedUpdate["profileId"])
+        assertEquals(true, syncedUpdate["syncedByAdmin"])
+    }
+
+    @Test
+    fun `store sync helper normalizes codes generates unique fallback code and tracks sync outcome`() {
+        assertEquals("AYAM497225", StoreSyncCodeHelper.normalize("  "))
+        assertEquals("AYAM497225", StoreSyncCodeHelper.normalize("ab"))
+        assertEquals("MYSHOP-123", StoreSyncCodeHelper.normalize(" myshop-123! "))
+        assertEquals("AYAM-UID123", StoreSyncCodeHelper.buildPersonalStoreCode("uid123abc"))
+
+        val linkState = StoreSyncLinkState(
+            status = StoreSyncLinkStatus.LINKED,
+            activeCode = "AYAM-UID123",
+            message = ""
+        )
+        assertEquals(StoreSyncLinkStatus.LINKED, linkState.status)
+        assertEquals("AYAM-UID123", linkState.activeCode)
+
+        val syncResult = SharedSyncResult(importedCount = 2, linkedExistingCount = 1, pendingBeforeSync = 3)
+        assertEquals(3, syncResult.pendingBeforeSync)
+
+        val cfg = StoreConfigEntity(storeSyncCode = "AYAM-UID123")
+        assertEquals("AYAM-UID123", cfg.storeSyncCode)
+
+        val outcome = RegistrationOutcome(
+            user = UserEntity(uniqueId = "CUST-001", name = "Asha", mobile = "9876543210"),
+            sharedSynced = false,
+            resolvedStoreCode = "AYAM-UID123",
+            syncWarning = "Not linked"
+        )
+        assertFalse(outcome.sharedSynced)
+        assertEquals("Not linked", outcome.syncWarning)
     }
 }
 

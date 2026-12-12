@@ -72,6 +72,7 @@ data class StoreConfigEntity(
     val barcodePrinterId: String = "",
     val barcodePrinterName: String = "",
     val barcodePageSizeName: String = PrintPageSize.LABEL_50_25.name,
+    val storeSyncCode: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -640,11 +641,23 @@ data class AmcContractEntity(
     val customerId: String = "",
     val customerName: String = "",
     val customerMobile: String = "",
+    val customerAddress: String = "",
     val equipmentOrService: String = "",
+    val serviceCategoryName: String = "",
     val startDate: String = "",
     val endDate: String = "",
+    val routineServiceDate: String = "",
+    val missedRoutineCount: Int = 0,
     val contractValue: Double = 0.0,
     val active: Boolean = true,
+    val statusName: String = AmcContractStatus.PENDING_ADMIN_APPROVAL.name,
+    val termsAccepted: Boolean = false,
+    val acceptedAt: String = "",
+    val createdByMemberId: String = "",
+    val renewalCount: Int = 0,
+    val invoiceNo: String = "",
+    val paymentModeName: String = PaymentMode.CASH.name,
+    val feesPaid: Boolean = false,
     val notes: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -653,16 +666,49 @@ data class AmcContractEntity(
     val isActive: Boolean
         get() = active
 
+    @get:Exclude
+    val serviceCategory: BookingCategory?
+        get() = enumValues<BookingCategory>().firstOrNull { it.name == serviceCategoryName }
+
+    @get:Exclude
+    val status: AmcContractStatus
+        get() = enumValues<AmcContractStatus>().firstOrNull { it.name == statusName }
+            ?: if (active) AmcContractStatus.APPROVED_ACTIVE else AmcContractStatus.PENDING_ADMIN_APPROVAL
+
+    @get:Exclude
+    val paymentMode: PaymentMode
+        get() = enumValues<PaymentMode>().firstOrNull { it.name == paymentModeName } ?: PaymentMode.CASH
+
+    @get:Exclude
+    val hasFeesInvoice: Boolean
+        get() = invoiceNo.isNotBlank()
+
+    @get:Exclude
+    val isAmcVoidedByMissedRoutine: Boolean
+        get() = missedRoutineCount > 2
+
     fun toCreateMap(): Map<String, Any> = mapOf(
         "customerId" to customerId.take(64),
         "customerName" to customerName.ifBlank { "Customer" }.take(120),
         "customerMobile" to customerMobile.take(20),
-        "equipmentOrService" to equipmentOrService.ifBlank { "AMC Service" }.take(200),
-        "startDate" to startDate.ifBlank { "2026-11-28" }.take(40),
-        "endDate" to endDate.ifBlank { "2027-11-27" }.take(40),
+        "customerAddress" to customerAddress.take(300),
+        "equipmentOrService" to equipmentOrService.ifBlank { BookingCategory.ELECTRICIAN.labelEn }.take(200),
+        "serviceCategoryName" to (serviceCategory?.name ?: ""),
+        "startDate" to startDate.ifBlank { ColdStorageDateHelper.todayIsoDate() }.take(40),
+        "endDate" to endDate.ifBlank { ColdStorageDateHelper.plusDaysIso(ColdStorageDateHelper.todayIsoDate(), 365) }.take(40),
+        "routineServiceDate" to routineServiceDate.ifBlank { startDate.ifBlank { ColdStorageDateHelper.todayIsoDate() } }.take(40),
+        "missedRoutineCount" to missedRoutineCount.coerceAtLeast(0),
         "contractValue" to contractValue.coerceAtLeast(0.0),
         "active" to active,
-        "notes" to notes.take(500),
+        "statusName" to status.name,
+        "termsAccepted" to termsAccepted,
+        "acceptedAt" to acceptedAt.take(40),
+        "createdByMemberId" to createdByMemberId.take(64),
+        "renewalCount" to renewalCount.coerceAtLeast(0),
+        "invoiceNo" to invoiceNo.take(64),
+        "paymentModeName" to paymentMode.name,
+        "feesPaid" to feesPaid,
+        "notes" to notes.take(1500),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -671,14 +717,131 @@ data class AmcContractEntity(
         "customerId" to customerId.take(64),
         "customerName" to customerName.ifBlank { "Customer" }.take(120),
         "customerMobile" to customerMobile.take(20),
-        "equipmentOrService" to equipmentOrService.ifBlank { "AMC Service" }.take(200),
-        "startDate" to startDate.ifBlank { "2026-11-28" }.take(40),
-        "endDate" to endDate.ifBlank { "2027-11-27" }.take(40),
+        "customerAddress" to customerAddress.take(300),
+        "equipmentOrService" to equipmentOrService.ifBlank { BookingCategory.ELECTRICIAN.labelEn }.take(200),
+        "serviceCategoryName" to (serviceCategory?.name ?: ""),
+        "startDate" to startDate.ifBlank { ColdStorageDateHelper.todayIsoDate() }.take(40),
+        "endDate" to endDate.ifBlank { ColdStorageDateHelper.plusDaysIso(ColdStorageDateHelper.todayIsoDate(), 365) }.take(40),
+        "routineServiceDate" to routineServiceDate.ifBlank { startDate.ifBlank { ColdStorageDateHelper.todayIsoDate() } }.take(40),
+        "missedRoutineCount" to missedRoutineCount.coerceAtLeast(0),
         "contractValue" to contractValue.coerceAtLeast(0.0),
         "active" to active,
-        "notes" to notes.take(500),
+        "statusName" to status.name,
+        "termsAccepted" to termsAccepted,
+        "acceptedAt" to acceptedAt.take(40),
+        "createdByMemberId" to createdByMemberId.take(64),
+        "renewalCount" to renewalCount.coerceAtLeast(0),
+        "invoiceNo" to invoiceNo.take(64),
+        "paymentModeName" to paymentMode.name,
+        "feesPaid" to feesPaid,
+        "notes" to notes.take(1500),
         "updatedAt" to FieldValue.serverTimestamp()
     )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoreDirectoryEntity(
+    @DocumentId val storeCode: String = "",
+    val storeName: String = "",
+    val ownerUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "storeName" to storeName.ifBlank { "Ayam Super Shop" }.take(150),
+        "ownerUid" to ownerUid.take(128),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun toUpdateMap(): Map<String, Any> = mapOf(
+        "storeName" to storeName.ifBlank { "Ayam Super Shop" }.take(150),
+        "ownerUid" to ownerUid.take(128),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SharedStoreRegistrationEntity(
+    @DocumentId val registrationId: String = "",
+    val storeCode: String = "",
+    val storeOwnerUid: String = "",
+    val submittedByUid: String = "",
+    val profileId: String = "",
+    val name: String = "",
+    val mobile: String = "",
+    val address: String = "",
+    val roleName: String = UserRole.CUSTOMER.name,
+    val syncedByAdmin: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val role: UserRole
+        get() = enumValues<UserRole>().firstOrNull { it.name == roleName } ?: UserRole.CUSTOMER
+
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "storeCode" to storeCode.trim().uppercase().take(40),
+        "storeOwnerUid" to storeOwnerUid.take(128),
+        "submittedByUid" to submittedByUid.take(128),
+        "profileId" to profileId.take(64),
+        "name" to name.ifBlank { "Customer" }.take(120),
+        "mobile" to mobile.take(15),
+        "address" to address.take(300),
+        "roleName" to role.name,
+        "syncedByAdmin" to syncedByAdmin,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun toAdminSyncedUpdateMap(assignedProfileId: String): Map<String, Any> = mapOf(
+        "profileId" to assignedProfileId.take(64),
+        "syncedByAdmin" to true,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+enum class StoreSyncLinkStatus {
+    LINKING,
+    LINKED,
+    CONFLICT,
+    ERROR
+}
+
+data class StoreSyncLinkState(
+    val status: StoreSyncLinkStatus = StoreSyncLinkStatus.LINKING,
+    val activeCode: String = "",
+    val message: String = ""
+)
+
+data class SharedSyncResult(
+    val importedCount: Int = 0,
+    val linkedExistingCount: Int = 0,
+    val pendingBeforeSync: Int = 0
+)
+
+data class RegistrationOutcome(
+    val user: UserEntity,
+    val sharedSynced: Boolean,
+    val resolvedStoreCode: String,
+    val syncWarning: String? = null
+)
+
+object StoreSyncCodeHelper {
+    const val DEFAULT_CODE = "AYAM497225"
+
+    fun normalize(raw: String): String {
+        val clean = raw.trim().uppercase().replace(Regex("[^A-Z0-9_-]"), "").take(32)
+        return if (clean.length >= 3) clean else DEFAULT_CODE
+    }
+
+    fun buildPersonalStoreCode(ownerUid: String): String {
+        val alphaNum = ownerUid.trim().uppercase().filter { it.isLetterOrDigit() }
+        val suffix = alphaNum.take(6).ifBlank { "STORE1" }
+        return "AYAM-$suffix"
+    }
 }
 
 @Keep
@@ -1109,4 +1272,289 @@ object ManualServiceCartCalculator {
         return GstBillingCalculator.round2(baseTotal + serviceCharges.coerceAtLeast(0.0))
     }
 }
+
+data class BarcodePrintSpec(
+    val item: InventoryItemEntity,
+    val quantity: Double = 1.0,
+    val selectedUnit: MeasureUnit = item.unit,
+    val copies: Int = 1
+) {
+    val safeQuantity: Double
+        get() = quantity.coerceAtLeast(0.0)
+
+    val safeCopies: Int
+        get() = copies.coerceIn(1, 100)
+
+    val rawUnitRate: Double
+        get() = BarcodeLabelCalculator.calculateRawUnitRate(item.sellingPrice, item.unit, selectedUnit)
+
+    val calculatedPrice: Double
+        get() = BarcodeLabelCalculator.calculateLabelPrice(item, safeQuantity, selectedUnit)
+}
+
+object BarcodeLabelCalculator {
+    const val MAX_BATCH_LABELS = 500
+
+    fun formatQuantity(qty: Double): String {
+        val clean = qty.coerceAtLeast(0.0)
+        return if (kotlin.math.abs(clean - kotlin.math.round(clean)) < 0.0001) {
+            kotlin.math.round(clean).toLong().toString()
+        } else {
+            String.format(Locale.US, "%.3f", clean).trimEnd('0').trimEnd('.')
+        }
+    }
+
+    fun formatRateDisplay(rate: Double): String {
+        val clean = rate.coerceAtLeast(0.0)
+        return if (clean in 0.0001..0.9999) {
+            String.format(Locale.US, "%.4f", clean).trimEnd('0').trimEnd('.')
+        } else {
+            String.format(Locale.US, "%.2f", GstBillingCalculator.round2(clean))
+        }
+    }
+
+    fun calculateRawUnitRate(
+        sellingPrice: Double,
+        baseUnit: MeasureUnit,
+        targetUnit: MeasureUnit
+    ): Double {
+        val cleanSelling = sellingPrice.coerceAtLeast(0.0)
+        if (baseUnit == targetUnit) return cleanSelling
+        val factor = UnitConversionHelper.convertQuantity(1.0, targetUnit, baseUnit)
+        return (cleanSelling * factor).coerceAtLeast(0.0)
+    }
+
+    fun calculateLabelPrice(
+        item: InventoryItemEntity,
+        quantity: Double,
+        targetUnit: MeasureUnit
+    ): Double {
+        val cleanQty = quantity.coerceAtLeast(0.0)
+        val baseEquivalentQty = UnitConversionHelper.convertQuantity(cleanQty, targetUnit, item.unit)
+        return GstBillingCalculator.round2(baseEquivalentQty * item.sellingPrice.coerceAtLeast(0.0))
+    }
+
+    fun buildLabelQuantityPriceText(line: CartLineItem): String {
+        val qtyStr = formatQuantity(line.quantity)
+        val totalPrice = GstBillingCalculator.round2(line.lineTotal)
+        return "$qtyStr ${line.unit.code} | ₹${String.format(Locale.US, "%.2f", totalPrice)}"
+    }
+
+    fun expandBatchToCartLines(
+        specs: List<BarcodePrintSpec>,
+        maxTotalLabels: Int = MAX_BATCH_LABELS
+    ): List<CartLineItem> {
+        val result = mutableListOf<CartLineItem>()
+        for (spec in specs) {
+            if (result.size >= maxTotalLabels) break
+            val qty = spec.safeQuantity.takeIf { it > 0.0 } ?: 1.0
+            val totalPrice = calculateLabelPrice(spec.item, qty, spec.selectedUnit)
+            val effectiveRate = if (qty > 0.0) totalPrice / qty else spec.item.sellingPrice.coerceAtLeast(0.0)
+            val copies = spec.safeCopies.coerceAtMost(maxTotalLabels - result.size)
+            val priceTag = String.format(Locale.US, "%.2f", totalPrice)
+            repeat(copies) {
+                result.add(
+                    CartLineItem(
+                        itemId = spec.item.itemId,
+                        itemName = spec.item.nameEn,
+                        itemNameHi = spec.item.nameHi,
+                        unitName = spec.selectedUnit.name,
+                        quantity = qty,
+                        rate = effectiveRate,
+                        rateLocked = spec.item.isFixedPrice,
+                        manualEntry = false,
+                        notes = "LBL_QTY:${formatQuantity(qty)} ${spec.selectedUnit.code}|LBL_PRICE:$priceTag"
+                    )
+                )
+            }
+        }
+        return result
+    }
+}
+
+data class AmcTermConditionPoint(
+    val number: Int,
+    val titleEn: String,
+    val titleHi: String,
+    val bodyEn: String,
+    val bodyHi: String,
+    val isDateSelectionPoint: Boolean = false,
+    val isRoutineDatePoint: Boolean = false
+)
+
+object AmcContractHelper {
+    /**
+     * All bookable Service categories covered by AMC.
+     * Grocery / retail shop delivery items are explicitly excluded.
+     */
+    fun serviceBookingCategories(): List<BookingCategory> = BookingCategory.entries.toList()
+
+    fun defaultContractValue(category: BookingCategory): Double = when (category) {
+        BookingCategory.ELECTRICIAN -> 1200.0
+        BookingCategory.PLUMBER -> 1200.0
+        BookingCategory.APPLIANCE_REPAIR -> 1500.0
+        BookingCategory.BICYCLE_SERVICE -> 600.0
+        BookingCategory.TENT_HOUSE -> 3500.0
+        BookingCategory.VEHICLE_BOOKING -> 4500.0
+        BookingCategory.COLD_STORAGE -> 2500.0
+    }
+
+    fun formatCoveredServiceLabel(
+        category: BookingCategory,
+        vehicleSubType: VehicleSubType = VehicleSubType.NONE,
+        extraDetail: String = ""
+    ): String {
+        val base = category.labelEn
+        val subPart = if (category == BookingCategory.VEHICLE_BOOKING && vehicleSubType != VehicleSubType.NONE) {
+            " (${vehicleSubType.labelEn})"
+        } else {
+            ""
+        }
+        val cleanExtra = extraDetail.trim()
+        return if (cleanExtra.isNotEmpty()) "$base$subPart — $cleanExtra" else "$base$subPart"
+    }
+
+    fun bilingualTermsAndConditions(
+        startDate: String,
+        endDate: String,
+        routineServiceDate: String = startDate
+    ): List<AmcTermConditionPoint> {
+        val daysCount = ColdStorageDateHelper.calculateDaysBetween(startDate, endDate).coerceAtLeast(1)
+        val safeRoutineDate = routineServiceDate.ifBlank { startDate }
+        return listOf(
+            AmcTermConditionPoint(
+                number = 1,
+                titleEn = "1. Covered Services Scope (Non-Grocery Only)",
+                titleHi = "1. अनुबंध सेवा क्षेत्र (केवल सर्विस — किराना व राशन शामिल नहीं)",
+                bodyEn = "This AMC covers annual preventive maintenance, inspection, and servicing under the selected Service Booking category (Electrician, Plumber, Electric Appliance Repair, Bicycle Service, Tent House Booking, Vehicle & Tractor Booking, or Cold Storage). Retail grocery/kirana orders are strictly excluded.",
+                bodyHi = "यह AMC चयनित सर्विस बुकिंग श्रेणी (इलेक्ट्रीशियन, प्लंबर, विद्युत उपकरण मरम्मत, साइकिल सर्विस, टेंट हाउस, वाहन व ट्रैक्टर बुकिंग या कोल्ड स्टोरेज) की वार्षिक जाँच व रखरखाव के लिए है। किराना व राशन आइटम ऑर्डर इसमें शामिल नहीं हैं।"
+            ),
+            AmcTermConditionPoint(
+                number = 2,
+                titleEn = "2. Contract Start Date & End Date ($startDate → $endDate • $daysCount days)",
+                titleHi = "2. अनुबंध प्रारंभ व समाप्ति तिथि ($startDate → $endDate • $daysCount दिन)",
+                bodyEn = "Select exact Contract Start Date and End Date below. AMC priority coverage remains valid strictly within these selected dates.",
+                bodyHi = "नीचे अनुबंध की प्रारंभ तिथि और समाप्ति तिथि चुनें। AMC की प्राथमिकता सेवा इन्हीं चयनित तिथियों के बीच मान्य रहेगी।",
+                isDateSelectionPoint = true
+            ),
+            AmcTermConditionPoint(
+                number = 3,
+                titleEn = "3. Routine Service Date ($safeRoutineDate) & 2-Miss Exclusion Rule",
+                titleHi = "3. रूटीन सर्विस तिथि ($safeRoutineDate) व 2 बार से अधिक चूक नियम",
+                bodyEn = "Select the scheduled Routine Service Date below ($safeRoutineDate). If routine servicing is missed more than 2 times and any covered item or equipment breaks down, AMC benefits will NOT be valid; in that situation, the repair bill will be charged as per standard Service Charges & Changeable Parts rates.",
+                bodyHi = "नीचे निर्धारित रूटीन सर्विस तिथि ($safeRoutineDate) चुनें। दो (2) बार से अधिक रूटीन सर्विस नहीं कराने पर यदि आइटम/उपकरण में कोई खराबी आती है तो AMC मान्य नहीं होगा; उस स्थिति में स्टैंडर्ड सर्विस चार्ज और बदले जाने वाले पार्ट्स (Changeable Parts) के हिसाब से बिल बनेगा।",
+                isRoutineDatePoint = true
+            ),
+            AmcTermConditionPoint(
+                number = 4,
+                titleEn = "4. Routine Inspection & Technician Labour Coverage",
+                titleHi = "4. नियमित निरीक्षण व टेक्नीशियन लेबर कवरेज",
+                bodyEn = "Routine inspection, wiring/plumbing safety checkups, appliance tuning, bicycle oiling/alignment, and breakdown labour visits are covered within active AMC limits. New replacement spare parts, wires, pipes, or consumables are billed separately at standard store rates.",
+                bodyHi = "सक्रिय AMC के अंतर्गत नियमित निरीक्षण, वायरिंग/प्लंबिंग जाँच, उपकरण ट्यूनिंग, साइकिल सर्विस व लेबर विज़िट कवर हैं। नए स्पेयर पार्ट्स, तार, पाइप व अन्य सामग्री का शुल्क स्टोर दर से अलग देय होगा।"
+            ),
+            AmcTermConditionPoint(
+                number = 5,
+                titleEn = "5. Priority Time Slots & Dispatch",
+                titleHi = "5. प्राथमिकता समय स्लॉट व त्वरित सेवा",
+                bodyEn = "AMC holders receive priority assignment for Electrician, Plumber, Mechanic, and Driver slots (Morning, Afternoon, Evening, Full-Day, or Night) within Ayam Super Shop & Service Centre Mahuli Chauk coverage limits.",
+                bodyHi = "अयम सुपर शॉप एंड सर्विस सेंटर महुली चौक क्षेत्र में AMC धारकों को सुबह, दोपहर, शाम, पूरे दिन या रात के स्लॉट में इलेक्ट्रीशियन, प्लंबर, मैकेनिक व ड्राइवर की प्राथमिकता मिलेगी।"
+            ),
+            AmcTermConditionPoint(
+                number = 6,
+                titleEn = "6. Tent House, Tractor, Vehicle & Cold Storage Terms",
+                titleHi = "6. टेंट हाउस, ट्रैक्टर, वाहन व कोल्ड स्टोरेज शर्तें",
+                bodyEn = "For Tent House, Tractor/Thresher/Rotavator/Vehicle, and Cold Storage chambers (2°C–8°C, 10°C–15°C, -18°C–0°C), periodic inspection and priority slot booking are covered; event rentals, fuel/diesel, driver trip charges, and daily commodity storage rent remain payable separately.",
+                bodyHi = "टेंट हाउस, ट्रैक्टर/थ्रेशर/रोटावेटर/वाहन व कोल्ड स्टोरेज चैंबर (2°C–8°C, 10°C–15°C, -18°C–0°C) में नियमित जाँच व प्राथमिकता बुकिंग कवर है; कार्यक्रम किराया, डीज़ल, चालक शुल्क व प्रति दिन भंडारण किराया अलग देय होगा।"
+            ),
+            AmcTermConditionPoint(
+                number = 7,
+                titleEn = "7. Misuse, Natural Calamity & Third-Party Exclusions",
+                titleHi = "7. दुरुपयोग, प्राकृतिक आपदा व बाहरी मरम्मत अपवाद",
+                bodyEn = "Damage from physical mishandling, flood/lightning/voltage surge negligence, commercial overload, or unauthorized third-party repair voids AMC labour benefits.",
+                bodyHi = "लापरवाही, ओवरलोड, बाढ़/बिजली गिरने/हाई-वोल्टेज या किसी बाहरी अनधिकृत व्यक्ति से मरम्मत कराने पर AMC लाभ समाप्त माना जाएगा।"
+            )
+        )
+    }
+
+    fun buildAcceptedNotesSummary(
+        acceptedAtDate: String,
+        startDate: String,
+        endDate: String,
+        routineServiceDate: String = startDate
+    ): String {
+        val safeRoutine = routineServiceDate.ifBlank { startDate }
+        return "T&C (7 Bilingual Points) Accepted on $acceptedAtDate • Valid $startDate → $endDate • Routine Service: $safeRoutine"
+    }
+
+    fun hasContractEnded(
+        contract: AmcContractEntity,
+        todayIso: String = ColdStorageDateHelper.todayIsoDate()
+    ): Boolean {
+        val endMillis = ColdStorageDateHelper.isoToUtcMillis(contract.endDate) ?: return false
+        val todayMillis = ColdStorageDateHelper.isoToUtcMillis(todayIso) ?: return false
+        return endMillis < todayMillis
+    }
+
+    fun effectiveStatus(
+        contract: AmcContractEntity,
+        todayIso: String = ColdStorageDateHelper.todayIsoDate()
+    ): AmcContractStatus = when {
+        hasContractEnded(contract, todayIso) -> AmcContractStatus.EXPIRED
+        !contract.termsAccepted && contract.status == AmcContractStatus.AWAITING_CUSTOMER_ACCEPTANCE ->
+            AmcContractStatus.AWAITING_CUSTOMER_ACCEPTANCE
+        else -> contract.status
+    }
+
+    /**
+     * Only contracts accepted by the customer (or already active legacy records) appear in Master Admin's
+     * submitted review/approval queue.
+     */
+    fun isSubmittedToMasterAdmin(contract: AmcContractEntity): Boolean =
+        contract.termsAccepted ||
+            contract.status == AmcContractStatus.APPROVED_ACTIVE ||
+            contract.status == AmcContractStatus.PENDING_ADMIN_APPROVAL ||
+            contract.status == AmcContractStatus.RENEWAL_PENDING
+
+    fun filterForUserAccount(
+        contracts: List<AmcContractEntity>,
+        user: UserEntity
+    ): List<AmcContractEntity> {
+        val cleanId = user.uniqueId.trim()
+        val cleanMobile = user.mobile.filter { it.isDigit() }.takeLast(10)
+        return contracts.filter { c ->
+            val matchCustId = cleanId.isNotBlank() && c.customerId.trim().equals(cleanId, ignoreCase = true)
+            val matchCreatorId = cleanId.isNotBlank() && c.createdByMemberId.trim().equals(cleanId, ignoreCase = true)
+            val cMobile = c.customerMobile.filter { it.isDigit() }.takeLast(10)
+            val matchMobile = cleanMobile.length == 10 && cMobile == cleanMobile
+            matchCustId || matchCreatorId || matchMobile
+        }
+    }
+
+    fun buildRenewalDraft(
+        contract: AmcContractEntity,
+        todayIso: String = ColdStorageDateHelper.todayIsoDate()
+    ): AmcContractEntity {
+        val nextDayAfterEnd = ColdStorageDateHelper.plusDaysIso(contract.endDate, 1)
+        val todayMs = ColdStorageDateHelper.isoToUtcMillis(todayIso) ?: 0L
+        val nextMs = ColdStorageDateHelper.isoToUtcMillis(nextDayAfterEnd) ?: 0L
+        val renewStart = if (nextDayAfterEnd.isNotBlank() && nextMs >= todayMs) nextDayAfterEnd else todayIso
+        val renewEnd = ColdStorageDateHelper.plusDaysIso(renewStart, 365)
+            .ifBlank { ColdStorageDateHelper.plusDaysIso(todayIso, 365) }
+        return contract.copy(
+            contractId = "",
+            startDate = renewStart,
+            endDate = renewEnd,
+            routineServiceDate = renewStart,
+            missedRoutineCount = 0,
+            active = false,
+            statusName = AmcContractStatus.RENEWAL_PENDING.name,
+            termsAccepted = false,
+            acceptedAt = "",
+            invoiceNo = "",
+            feesPaid = false,
+            renewalCount = contract.renewalCount + 1
+        )
+    }
+}
+
 

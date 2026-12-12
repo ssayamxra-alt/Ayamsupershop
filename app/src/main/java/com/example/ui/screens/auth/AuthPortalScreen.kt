@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.local.PreferencesManager
 import com.example.data.model.AppLang
 import com.example.data.model.LoginPortal
 import com.example.data.model.OtpSessionState
@@ -74,6 +75,7 @@ import com.example.util.S
 fun AuthPortalScreen(
     lang: AppLang,
     gstNumber: String,
+    storeSyncCode: String = PreferencesManager.DEFAULT_STORE_CODE,
     loginOtpSession: OtpSessionState,
     regOtpSession: OtpSessionState,
     snackbarHostState: SnackbarHostState,
@@ -84,7 +86,7 @@ fun AuthPortalScreen(
     onVerifyLoginOtp: (String) -> Unit,
     onResetLoginOtp: () -> Unit,
     onRequestRegOtp: (String) -> Unit,
-    onCompleteRegistration: (String, String, String, UserRole, String) -> Unit
+    onCompleteRegistration: (String, String, String, UserRole, String, String) -> Unit
 ) {
     var selectedPortal by remember { mutableStateOf(LoginPortal.MASTER_ADMIN) }
     var isRegistrationMode by remember { mutableStateOf(false) }
@@ -98,6 +100,7 @@ fun AuthPortalScreen(
     var regMobile by remember { mutableStateOf("") }
     var regAddress by remember { mutableStateOf("") }
     var regRole by remember { mutableStateOf(UserRole.CUSTOMER) }
+    var regStoreCode by remember(storeSyncCode) { mutableStateOf(storeSyncCode) }
     var regOtpInput by remember { mutableStateOf("") }
 
     Scaffold(
@@ -518,6 +521,26 @@ fun AuthPortalScreen(
                                     .testTag("reg_address_input")
                             )
 
+                            OutlinedTextField(
+                                value = regStoreCode,
+                                onValueChange = { regStoreCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } },
+                                label = { Text(S.t(lang, "Shop Sync Code (Admin Device Link)", "शॉप सिंक कोड (एडमिन डिवाइस लिंक)")) },
+                                leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null) },
+                                supportingText = {
+                                    Text(
+                                        S.t(
+                                            lang,
+                                            "Enter Master Admin's Shop Sync Code shown in Admin > Ledgers > Cust/Farm (default ${PreferencesManager.DEFAULT_STORE_CODE}).",
+                                            "मास्टर एडमिन > खाता/टीम > ग्राहक/किसान में दिखने वाला शॉप सिंक कोड डालें (डिफ़ॉल्ट ${PreferencesManager.DEFAULT_STORE_CODE})।"
+                                        )
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reg_store_sync_code_input")
+                            )
+
                             HorizontalDivider()
 
                             Button(
@@ -566,7 +589,8 @@ fun AuthPortalScreen(
                                                 regMobile,
                                                 regAddress,
                                                 regRole,
-                                                regOtpInput
+                                                regOtpInput,
+                                                regStoreCode
                                             )
                                         },
                                         modifier = Modifier

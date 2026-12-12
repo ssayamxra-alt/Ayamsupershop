@@ -162,6 +162,20 @@ test("Store Config & Financial Vault: mirrors initializeStore, updateGstNumber, 
     })
   );
 
+  // Store Sync Code update (e.g. personal store code AYAM-OWNER1)
+  await assertSucceeds(
+    storeRef.update({
+      storeSyncCode: "AYAM-OWNER1",
+      updatedAt: pastTime(600),
+    })
+  );
+  await assertFails(
+    storeRef.update({
+      storeSyncCode: "THIS_SYNC_CODE_IS_WAY_TOO_LONG_AND_EXCEEDS_FORTY_CHARS",
+      updatedAt: pastTime(550),
+    })
+  );
+
   // Reject mutating createdAt or adding ghost fields
   await assertFails(
     storeRef.update({
@@ -625,21 +639,61 @@ test("Transactions, Home Deliveries, Service Bookings, Farmer Listings, AMC, Har
     })
   );
 
-  // AMC Contracts
+  // AMC Contracts (service category dropdown, routine date, fees billing invoice, T&C acceptance, approval, renewal, negative checks)
   const amcRef = ownerDb.collection("users").doc(OWNER_UID).collection("amc_contracts").doc("AMC-10001");
   await assertSucceeds(
     amcRef.set({
       customerId: "CUST-001",
       customerName: "Ramesh Yadav",
       customerMobile: "9876543210",
-      equipmentOrService: "Solar Water Pump",
+      customerAddress: "Mahuli Chauk Ward 3",
+      equipmentOrService: "Electrician Service",
+      serviceCategoryName: "ELECTRICIAN",
       startDate: "2026-11-28",
       endDate: "2027-11-27",
+      routineServiceDate: "2027-02-28",
+      missedRoutineCount: 0,
       contractValue: 2500.0,
-      active: true,
-      notes: "Quarterly checkup",
+      active: false,
+      statusName: "PENDING_ADMIN_APPROVAL",
+      termsAccepted: true,
+      acceptedAt: "2026-11-28",
+      createdByMemberId: "CUST-001",
+      renewalCount: 0,
+      invoiceNo: "",
+      paymentModeName: "CASH",
+      feesPaid: false,
+      notes: "T&C (7 Bilingual Points) Accepted on 2026-11-28",
       createdAt: created,
       updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    amcRef.update({
+      active: true,
+      statusName: "APPROVED_ACTIVE",
+      invoiceNo: "AMCINV-20261128-0001",
+      paymentModeName: "ONLINE_UPI",
+      feesPaid: true,
+      updatedAt: pastTime(2000),
+    })
+  );
+  await assertFails(
+    amcRef.update({
+      serviceCategoryName: "GROCERY",
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertFails(
+    amcRef.update({
+      statusName: "INVALID_STATUS",
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertFails(
+    amcRef.update({
+      missedRoutineCount: -1,
+      updatedAt: pastTime(1000),
     })
   );
 
@@ -801,4 +855,80 @@ test("Vault Bank Accounts: supports multi-bank CRUD, primary switching, validati
   await assertFails(intruderDb.collection("users").doc(OWNER_UID).collection("bank_accounts").doc("BNK-1001").delete());
 
   await assertSucceeds(bank1.delete());
+});
+
+test("Cross-device store directory & shared registrations: supports multi-device customer registration sync with zero-trust isolation", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const phoneBDb = testEnv.authenticatedContext("phone_b_cust_uid").firestore();
+  const intruderDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const created = pastTime(10000);
+
+  // Admin publishes store directory pointer for code AYAM497225
+  const dirRef = ownerDb.collection("store_directory").doc("AYAM497225");
+  await assertSucceeds(
+    dirRef.set({
+      storeName: "AYAM SUPER SHOP AND SERVICE CENTRE MAHULI CHAUK",
+      ownerUid: OWNER_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Another smartphone can read directory by exact ID (get) to resolve ownerUid, but cannot list directory
+  await assertSucceeds(phoneBDb.collection("store_directory").doc("AYAM497225").get());
+  await assertFails(phoneBDb.collection("store_directory").get());
+  // Another device cannot hijack existing store directory
+  await assertFails(
+    phoneBDb.collection("store_directory").doc("AYAM497225").update({
+      ownerUid: "phone_b_cust_uid",
+      updatedAt: pastTime(5000),
+    })
+  );
+
+  // Phone B submits a new customer registration for storeOwnerUid = OWNER_UID using per-store docId
+  const regDocId = "REG-AYAM497225-9876500011-phone_";
+  const regRef = phoneBDb.collection("shared_store_registrations").doc(regDocId);
+  await assertSucceeds(
+    regRef.set({
+      storeCode: "AYAM497225",
+      storeOwnerUid: OWNER_UID,
+      submittedByUid: "phone_b_cust_uid",
+      profileId: "CUST-009",
+      name: "Sunita Devi",
+      mobile: "9876500011",
+      address: "Mahuli Chauk Ward 5",
+      roleName: "CUSTOMER",
+      syncedByAdmin: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin queries incoming registrations matching storeOwnerUid and marks syncedByAdmin = true
+  await assertSucceeds(
+    ownerDb.collection("shared_store_registrations").where("storeOwnerUid", "==", OWNER_UID).get()
+  );
+  await assertSucceeds(
+    ownerDb.collection("shared_store_registrations").doc(regDocId).update({
+      profileId: "CUST-015",
+      name: "Sunita Devi Updated",
+      address: "Mahuli Ward 6",
+      roleName: "FARMER",
+      syncedByAdmin: true,
+      updatedAt: pastTime(2000),
+    })
+  );
+
+  // Admin cannot hijack immutable storeOwnerUid or submittedByUid on update
+  await assertFails(
+    ownerDb.collection("shared_store_registrations").doc(regDocId).update({
+      storeOwnerUid: OTHER_UID,
+      updatedAt: pastTime(1500),
+    })
+  );
+
+  // Intruder cannot list all registrations or read/delete Phone B's registration
+  await assertFails(intruderDb.collection("shared_store_registrations").get());
+  await assertFails(intruderDb.collection("shared_store_registrations").doc(regDocId).get());
+  await assertFails(intruderDb.collection("shared_store_registrations").doc(regDocId).delete());
 });

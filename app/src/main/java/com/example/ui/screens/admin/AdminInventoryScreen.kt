@@ -54,16 +54,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AppLang
+import com.example.data.model.BarcodeLabelCalculator
+import com.example.data.model.BarcodePrintSpec
 import com.example.data.model.BuyingFromSource
 import com.example.data.model.InventoryItemEntity
 import com.example.data.model.ItemCategory
@@ -96,6 +109,7 @@ fun AdminInventoryScreen(
     users: List<UserEntity> = emptyList(),
     printSettings: PrintSettings = PrintSettings(),
     onPrintItemBarcode: (InventoryItemEntity, Int) -> Unit = { _, _ -> },
+    onPrintBarcodeBatch: ((List<BarcodePrintSpec>) -> Unit)? = null,
     onSaveItem: (InventoryItemEntity, Boolean) -> Unit,
     onDeleteItem: (String) -> Unit
 ) {
@@ -105,7 +119,9 @@ fun AdminInventoryScreen(
     var editingItem by remember { mutableStateOf<InventoryItemEntity?>(null) }
     var isNewItem by remember { mutableStateOf(false) }
     var showLowStockReportDialog by remember { mutableStateOf(false) }
-    var barcodePrintItem by remember { mutableStateOf<InventoryItemEntity?>(null) }
+    var isMultiBarcodeSelectMode by remember { mutableStateOf(false) }
+    var selectedBarcodeItemIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var barcodeConfigItems by remember { mutableStateOf<List<InventoryItemEntity>?>(null) }
 
     val filtered = remember(inventory, searchQuery, activeFilter, selectedCategory) {
         inventory
@@ -234,6 +250,32 @@ fun AdminInventoryScreen(
                             Text(S.t(lang, "Printable Low Stock List", "प्रिंटेबल कम स्टॉक सूची"))
                         }
                     }
+                    FilterChip(
+                        selected = isMultiBarcodeSelectMode,
+                        onClick = {
+                            isMultiBarcodeSelectMode = !isMultiBarcodeSelectMode
+                            if (!isMultiBarcodeSelectMode) {
+                                selectedBarcodeItemIds = emptySet()
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.QrCode2,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                if (selectedBarcodeItemIds.isNotEmpty()) {
+                                    S.t(lang, "Multi-Barcode (${selectedBarcodeItemIds.size})", "मल्टी-बारकोड (${selectedBarcodeItemIds.size})")
+                                } else {
+                                    S.t(lang, "Multi-Barcode Print", "मल्टी-बारकोड प्रिंट")
+                                }
+                            )
+                        },
+                        modifier = Modifier.testTag("admin_inv_multi_barcode_toggle")
+                    )
                 }
             }
 
@@ -244,6 +286,100 @@ fun AdminInventoryScreen(
                     onCategorySelected = { selectedCategory = it },
                     testTagPrefix = "admin_inv_category_dropdown"
                 )
+            }
+
+            if (isMultiBarcodeSelectMode || selectedBarcodeItemIds.isNotEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = S.t(
+                                        lang,
+                                        "Multi-Item Barcode Selection: ${selectedBarcodeItemIds.size} selected",
+                                        "मल्टी-आइटम बारकोड चयन: ${selectedBarcodeItemIds.size} आइटम चुने गए"
+                                    ),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                IconButton(
+                                    onClick = {
+                                        isMultiBarcodeSelectMode = false
+                                        selectedBarcodeItemIds = emptySet()
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = S.t(lang, "Close Selection", "चयन बंद करें")
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        selectedBarcodeItemIds = selectedBarcodeItemIds + filtered.map { it.itemId }
+                                    },
+                                    enabled = filtered.isNotEmpty(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_inv_barcode_select_all_btn")
+                                ) {
+                                    Icon(Icons.Default.CheckBox, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(S.t(lang, "Select All (${filtered.size})", "सभी चुनें (${filtered.size})"))
+                                }
+                                if (selectedBarcodeItemIds.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { selectedBarcodeItemIds = emptySet() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_inv_barcode_clear_btn")
+                                    ) {
+                                        Text(S.t(lang, "Clear", "साफ़ करें"))
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        val picked = inventory.filter { it.itemId in selectedBarcodeItemIds }
+                                        if (picked.isNotEmpty()) {
+                                            barcodeConfigItems = picked
+                                        }
+                                    },
+                                    enabled = selectedBarcodeItemIds.isNotEmpty(),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_inv_barcode_open_batch_btn")
+                                ) {
+                                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        S.t(
+                                            lang,
+                                            "Set Qty/Weight & Print (${selectedBarcodeItemIds.size})",
+                                            "मात्रा/वजन व प्रिंट (${selectedBarcodeItemIds.size})"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (filtered.isEmpty()) {
@@ -257,9 +393,35 @@ fun AdminInventoryScreen(
             } else {
                 items(filtered, key = { it.itemId }) { item ->
                     val isLow = item.stockQty <= item.lowStockThreshold && item.lowStockThreshold > 0
+                    val isSelectedForBarcode = item.itemId in selectedBarcodeItemIds
                     Card(
+                        onClick = {
+                            if (isMultiBarcodeSelectMode) {
+                                selectedBarcodeItemIds = if (isSelectedForBarcode) {
+                                    selectedBarcodeItemIds - item.itemId
+                                } else {
+                                    selectedBarcodeItemIds + item.itemId
+                                }
+                            }
+                        },
+                        enabled = isMultiBarcodeSelectMode,
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelectedForBarcode) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            disabledContainerColor = if (isSelectedForBarcode) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            disabledContentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        border = if (isSelectedForBarcode) {
+                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        } else null,
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -269,6 +431,19 @@ fun AdminInventoryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (isMultiBarcodeSelectMode) {
+                                    Checkbox(
+                                        checked = isSelectedForBarcode,
+                                        onCheckedChange = { checked ->
+                                            selectedBarcodeItemIds = if (checked) {
+                                                selectedBarcodeItemIds + item.itemId
+                                            } else {
+                                                selectedBarcodeItemIds - item.itemId
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("admin_inv_barcode_checkbox_${item.itemId}")
+                                    )
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (lang == AppLang.HI) item.nameHi else item.nameEn,
@@ -289,7 +464,7 @@ fun AdminInventoryScreen(
                                 }
                                 Row {
                                     IconButton(
-                                        onClick = { barcodePrintItem = item },
+                                        onClick = { barcodeConfigItems = listOf(item) },
                                         modifier = Modifier.testTag("admin_inv_barcode_print_${item.itemId}")
                                     ) {
                                         Icon(
@@ -428,67 +603,454 @@ fun AdminInventoryScreen(
         )
     }
 
-    barcodePrintItem?.let { item ->
-        var copiesText by remember(item.itemId) { mutableStateOf("1") }
-        val activePrinterLabel = printSettings.barcodePrinterName.ifBlank { S.t(lang, "System Default", "सिस्टम डिफ़ॉल्ट") }
-        AlertDialog(
-            onDismissRequest = { barcodePrintItem = null },
-            title = {
-                Text(S.t(lang, "Print Barcode Labels", "बारकोड लेबल प्रिंट करें"))
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "${if (lang == AppLang.HI) item.nameHi else item.nameEn} (${item.itemId})",
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${S.t(lang, "Barcode", "बारकोड")}: ${item.barcode}",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = AyamMonoFontFamily
-                    )
-                    Text(
-                        text = "${S.t(lang, "Machine", "मशीन")}: $activePrinterLabel\n${S.t(lang, "Page Size", "पेज आकार")}: ${S.pageSize(lang, printSettings.barcodePageSize)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    OutlinedTextField(
-                        value = copiesText,
-                        onValueChange = { raw -> copiesText = raw.filter { it.isDigit() }.take(3) },
-                        label = { Text(S.t(lang, "Number of Label Copies", "लेबल प्रतियों की संख्या")) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_inv_barcode_copies_input")
-                    )
+    barcodeConfigItems?.let { initialItems ->
+        InventoryBarcodeConfigDialog(
+            lang = lang,
+            initialItems = initialItems,
+            allInventory = inventory,
+            printSettings = printSettings,
+            onDismiss = { barcodeConfigItems = null },
+            onConfirmPrint = { specs ->
+                if (onPrintBarcodeBatch != null) {
+                    onPrintBarcodeBatch(specs)
+                } else {
+                    specs.forEach { spec -> onPrintItemBarcode(spec.item, spec.safeCopies) }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val copies = (copiesText.toIntOrNull() ?: 1).coerceIn(1, 100)
-                        onPrintItemBarcode(item, copies)
-                        barcodePrintItem = null
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("admin_inv_barcode_confirm_btn")
-                ) {
-                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(S.t(lang, "Print Labels", "लेबल प्रिंट करें"))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { barcodePrintItem = null },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text(S.t(lang, "Cancel", "रद्द"))
+                barcodeConfigItems = null
+                if (isMultiBarcodeSelectMode) {
+                    isMultiBarcodeSelectMode = false
+                    selectedBarcodeItemIds = emptySet()
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InventoryBarcodeConfigDialog(
+    lang: AppLang,
+    initialItems: List<InventoryItemEntity>,
+    allInventory: List<InventoryItemEntity>,
+    printSettings: PrintSettings,
+    onDismiss: () -> Unit,
+    onConfirmPrint: (List<BarcodePrintSpec>) -> Unit
+) {
+    var specs by remember(initialItems) {
+        mutableStateOf(
+            initialItems.map { item ->
+                BarcodePrintSpec(
+                    item = item,
+                    quantity = 1.0,
+                    selectedUnit = item.unit,
+                    copies = 1
+                )
+            }
+        )
+    }
+    var qtyTextMap by remember(initialItems) {
+        mutableStateOf(initialItems.associate { it.itemId to "1" })
+    }
+    var copiesTextMap by remember(initialItems) {
+        mutableStateOf(initialItems.associate { it.itemId to "1" })
+    }
+
+    val activePrinterLabel = printSettings.barcodePrinterName.ifBlank { S.t(lang, "System Default", "सिस्टम डिफ़ॉल्ट") }
+    val totalLabels = remember(specs) { specs.sumOf { it.safeCopies } }
+    val totalBatchPrice = remember(specs) {
+        specs.sumOf { it.calculatedPrice * it.safeCopies }
+    }
+    val selectedIds = remember(specs) { specs.map { it.item.itemId }.toSet() }
+    val addableOptions = remember(allInventory, selectedIds, lang) {
+        allInventory
+            .filterNot { it.itemId in selectedIds }
+            .map { inv ->
+                SearchableDropdownOption<InventoryItemEntity?>(
+                    value = inv,
+                    primaryLabel = if (lang == AppLang.HI && inv.nameHi.isNotBlank()) inv.nameHi else inv.nameEn,
+                    secondaryLabel = "${inv.itemId} • ${S.formatCurrency(inv.sellingPrice)}/${inv.unit.code}",
+                    searchKeywords = "${inv.itemId} ${inv.barcode} ${inv.nameEn} ${inv.nameHi}",
+                    testTag = "barcode_add_item_${inv.itemId}"
+                )
+            }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .imePadding(),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 620.dp)
+                    .heightIn(max = maxHeight * 0.92f),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = S.t(lang, "Print Barcode Labels", "बारकोड लेबल प्रिंट करें"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "${S.t(lang, "Machine", "मशीन")}: $activePrinterLabel • ${S.pageSize(lang, printSettings.barcodePageSize)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("admin_inv_barcode_close_btn")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = S.t(lang, "Close", "बंद करें"))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (addableOptions.isNotEmpty()) {
+                            SearchableDropdownField<InventoryItemEntity?>(
+                                lang = lang,
+                                label = S.t(lang, "Add More Items to Print Batch", "प्रिंट बैच में और आइटम जोड़ें"),
+                                selectedLabel = S.t(lang, "+ Search & add inventory item", "+ इन्वेंटरी आइटम खोजें व जोड़ें"),
+                                options = addableOptions,
+                                selectedValue = null,
+                                onSelect = { picked ->
+                                    if (picked != null && picked.itemId !in selectedIds) {
+                                        specs = specs + BarcodePrintSpec(
+                                            item = picked,
+                                            quantity = 1.0,
+                                            selectedUnit = picked.unit,
+                                            copies = 1
+                                        )
+                                        qtyTextMap = qtyTextMap + (picked.itemId to "1")
+                                        copiesTextMap = copiesTextMap + (picked.itemId to "1")
+                                    }
+                                },
+                                leadingIcon = Icons.Default.Add,
+                                searchPlaceholder = S.t(lang, "Search Name, ID or Barcode...", "नाम, ID या बारकोड खोजें..."),
+                                testTagPrefix = "barcode_add_more_dropdown"
+                            )
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(specs, key = { "LBL_CFG_${it.item.itemId}" }) { spec ->
+                                val item = spec.item
+                                val qtyText = qtyTextMap[item.itemId] ?: BarcodeLabelCalculator.formatQuantity(spec.quantity)
+                                val copiesText = copiesTextMap[item.itemId] ?: spec.safeCopies.toString()
+                                val quickUnits = remember(item.itemId, item.unit) {
+                                    listOf(
+                                        item.unit,
+                                        MeasureUnit.QTY,
+                                        MeasureUnit.GRAM,
+                                        MeasureUnit.KILOGRAMS,
+                                        MeasureUnit.NO,
+                                        MeasureUnit.PCS
+                                    ).distinct()
+                                }
+
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (lang == AppLang.HI && item.nameHi.isNotBlank()) item.nameHi else item.nameEn,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "${item.itemId} • ${item.barcode} • ${S.t(lang, "Catalog", "दर")}: ${S.formatCurrency(item.sellingPrice)}/${item.unit.code}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = AyamMonoFontFamily,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (specs.size > 1) {
+                                                IconButton(
+                                                    onClick = {
+                                                        specs = specs.filterNot { it.item.itemId == item.itemId }
+                                                    },
+                                                    modifier = Modifier.testTag("barcode_remove_item_${item.itemId}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = S.t(lang, "Remove Item", "आइटम हटाएँ"),
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            quickUnits.forEach { u ->
+                                                FilterChip(
+                                                    selected = spec.selectedUnit == u,
+                                                    onClick = {
+                                                        specs = specs.map {
+                                                            if (it.item.itemId == item.itemId) it.copy(selectedUnit = u) else it
+                                                        }
+                                                    },
+                                                    label = { Text(S.unit(lang, u)) },
+                                                    modifier = Modifier.testTag("barcode_quick_unit_${item.itemId}_${u.name}")
+                                                )
+                                            }
+                                            MeasureUnitSelectorChip(
+                                                lang = lang,
+                                                selectedUnit = spec.selectedUnit,
+                                                onUnitSelected = { newUnit ->
+                                                    specs = specs.map {
+                                                        if (it.item.itemId == item.itemId) it.copy(selectedUnit = newUnit) else it
+                                                    }
+                                                },
+                                                testTagPrefix = "barcode_unit_picker_${item.itemId}"
+                                            )
+                                        }
+
+                                        OutlinedTextField(
+                                            value = qtyText,
+                                            onValueChange = { raw ->
+                                                val sanitized = raw.filter { it.isDigit() || it == '.' }
+                                                if (sanitized.count { it == '.' } <= 1) {
+                                                    qtyTextMap = qtyTextMap + (item.itemId to sanitized)
+                                                    val parsed = sanitized.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                                    specs = specs.map {
+                                                        if (it.item.itemId == item.itemId) it.copy(quantity = parsed) else it
+                                                    }
+                                                }
+                                            },
+                                            label = {
+                                                Text(
+                                                    S.t(
+                                                        lang,
+                                                        "Qty / Weight / No (${spec.selectedUnit.code})",
+                                                        "मात्रा / वजन / संख्या (${spec.selectedUnit.code})"
+                                                    )
+                                                )
+                                            },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            singleLine = true,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_inv_barcode_qty_input_${item.itemId}")
+                                        )
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    val next = (spec.safeCopies - 1).coerceIn(1, 100)
+                                                    copiesTextMap = copiesTextMap + (item.itemId to next.toString())
+                                                    specs = specs.map {
+                                                        if (it.item.itemId == item.itemId) it.copy(copies = next) else it
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("barcode_copies_minus_${item.itemId}")
+                                            ) {
+                                                Icon(Icons.Default.Remove, contentDescription = S.t(lang, "Decrease copies", "प्रतियाँ कम करें"))
+                                            }
+                                            OutlinedTextField(
+                                                value = copiesText,
+                                                onValueChange = { raw ->
+                                                    val digits = raw.filter { it.isDigit() }.take(3)
+                                                    copiesTextMap = copiesTextMap + (item.itemId to digits)
+                                                    val parsed = (digits.toIntOrNull() ?: 1).coerceIn(1, 100)
+                                                    specs = specs.map {
+                                                        if (it.item.itemId == item.itemId) it.copy(copies = parsed) else it
+                                                    }
+                                                },
+                                                label = { Text(S.t(lang, "Print Copies (Labels)", "प्रिंट संख्या (लेबल प्रतियाँ)")) },
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_inv_barcode_copies_input_${item.itemId}")
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    val next = (spec.safeCopies + 1).coerceIn(1, 100)
+                                                    copiesTextMap = copiesTextMap + (item.itemId to next.toString())
+                                                    specs = specs.map {
+                                                        if (it.item.itemId == item.itemId) it.copy(copies = next) else it
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("barcode_copies_plus_${item.itemId}")
+                                            ) {
+                                                Icon(Icons.Default.Add, contentDescription = S.t(lang, "Increase copies", "प्रतियाँ बढ़ाएँ"))
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            listOf(1, 2, 5, 10, 25).forEach { preset ->
+                                                FilterChip(
+                                                    selected = spec.safeCopies == preset,
+                                                    onClick = {
+                                                        copiesTextMap = copiesTextMap + (item.itemId to preset.toString())
+                                                        specs = specs.map {
+                                                            if (it.item.itemId == item.itemId) it.copy(copies = preset) else it
+                                                        }
+                                                    },
+                                                    label = { Text("${preset}×") },
+                                                    modifier = Modifier.testTag("barcode_copies_preset_${item.itemId}_$preset")
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${S.t(lang, "Rate", "दर")}: ₹${BarcodeLabelCalculator.formatRateDisplay(spec.rawUnitRate)}/${spec.selectedUnit.code}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontFamily = AyamMonoFontFamily,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                                Text(
+                                                    text = "${S.t(lang, "Label Price", "लेबल मूल्य")}: ${S.formatCurrency(spec.calculatedPrice)}" +
+                                                        if (spec.safeCopies > 1) " × ${spec.safeCopies}" else "",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontFamily = AyamMonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = S.t(
+                                    lang,
+                                    "${specs.size} Item(s) • $totalLabels Label(s)",
+                                    "${specs.size} आइटम • $totalLabels लेबल"
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${S.t(lang, "Batch Value", "कुल मूल्य")}: ${S.formatCurrency(totalBatchPrice)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = AyamMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                        ) {
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_inv_barcode_cancel_btn")
+                            ) {
+                                Text(S.t(lang, "Cancel", "रद्द"))
+                            }
+                            Button(
+                                onClick = {
+                                    val validSpecs = specs.map { spec ->
+                                        if (spec.safeQuantity > 0.0) spec else spec.copy(quantity = 1.0)
+                                    }
+                                    onConfirmPrint(validSpecs)
+                                },
+                                enabled = specs.isNotEmpty() && specs.all { it.safeQuantity > 0.0 },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_inv_barcode_confirm_btn")
+                            ) {
+                                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    S.t(
+                                        lang,
+                                        "Print $totalLabels Label(s)",
+                                        "$totalLabels लेबल प्रिंट करें"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

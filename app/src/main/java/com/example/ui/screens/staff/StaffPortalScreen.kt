@@ -87,6 +87,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.foundation.layout.heightIn
+import com.example.data.model.AmcContractEntity
+import com.example.data.model.AmcContractHelper
 import com.example.data.model.AppLang
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
@@ -110,6 +112,7 @@ import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
 import com.example.data.model.VehicleSubType
 import com.example.ui.components.AccountMyHistoryView
+import com.example.ui.components.AmcSectionHeaderAndList
 import com.example.ui.components.AssignedDeliveryCard
 import com.example.ui.components.AssignedServiceJobCard
 import com.example.ui.components.AyamTopAppBar
@@ -146,6 +149,7 @@ fun StaffPortalScreen(
     deliveries: List<HomeDeliveryEntity>,
     bookings: List<ServiceBookingEntity>,
     farmerListings: List<FarmerSellListingEntity>,
+    amcContracts: List<AmcContractEntity> = emptyList(),
     liveScaleGrams: Int,
     hasConnectedScale: Boolean,
     posCart: List<CartLineItem>,
@@ -177,6 +181,11 @@ fun StaffPortalScreen(
     onCompleteServiceJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit,
     onApproveFarmerListing: (FarmerSellListingEntity) -> Unit,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
+    onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
+    onDeleteAmc: (String) -> Unit = {},
     onViewInvoice: (TransactionEntity) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -341,7 +350,15 @@ fun StaffPortalScreen(
                         users = users,
                         inventory = inventory,
                         defaultCustomer = currentUser,
-                        onCreateBooking = onCreateBooking
+                        amcContracts = amcContracts,
+                        transactions = transactions,
+                        onCreateBooking = onCreateBooking,
+                        onSaveAmc = onSaveAmc,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onViewInvoice = onViewInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
+                        onDeleteAmc = onDeleteAmc
                     )
                     3 -> StaffHistoryTab(
                         lang = lang,
@@ -1751,8 +1768,21 @@ fun WalkInBookingSection(
     users: List<UserEntity>,
     inventory: List<InventoryItemEntity>,
     defaultCustomer: UserEntity,
-    onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit
+    amcContracts: List<AmcContractEntity> = emptyList(),
+    transactions: List<TransactionEntity> = emptyList(),
+    onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
+    onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onViewInvoice: (TransactionEntity) -> Unit = {},
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
+    onDeleteAmc: (String) -> Unit = {}
 ) {
+    var sectionMode by remember { mutableIntStateOf(0) }
+    val accountAmcCount = remember(amcContracts, defaultCustomer.uniqueId, defaultCustomer.mobile) {
+        AmcContractHelper.filterForUserAccount(amcContracts, defaultCustomer).size
+    }
+
     var category by remember { mutableStateOf(BookingCategory.ELECTRICIAN) }
     var vehicleSub by remember { mutableStateOf(VehicleSubType.TRACTOR_HAL) }
     var coldChamber by remember { mutableStateOf(ColdStorageChamberType.CHILLED_PRODUCE) }
@@ -1772,13 +1802,66 @@ fun WalkInBookingSection(
         users.find { it.uniqueId.equals(q, true) || it.mobile == q } ?: defaultCustomer
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 84.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            SegmentedButton(
+                selected = sectionMode == 0,
+                onClick = { sectionMode = 0 },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier.testTag("walkin_service_mode_booking")
+            ) {
+                Text(S.t(lang, "Service Booking", "सर्विस बुकिंग"), maxLines = 1)
+            }
+            SegmentedButton(
+                selected = sectionMode == 1,
+                onClick = { sectionMode = 1 },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.testTag("walkin_service_mode_amc")
+            ) {
+                Text(S.t(lang, "AMC ($accountAmcCount)", "AMC अनुबंध ($accountAmcCount)"), maxLines = 1)
+            }
+        }
+
+        if (sectionMode == 1) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 84.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    AmcSectionHeaderAndList(
+                        lang = lang,
+                        currentUser = defaultCustomer,
+                        users = users,
+                        contracts = amcContracts,
+                        transactions = transactions,
+                        isMasterAdmin = false,
+                        allowCustomerSwitch = true,
+                        onSaveAmc = onSaveAmc,
+                        onApproveAmc = null,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onViewInvoice = onViewInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
+                        onDeleteAmc = onDeleteAmc,
+                        testTagPrefix = "member_amc"
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 84.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
         item {
             Text(
                 S.t(lang, "Service, Tent, Vehicle & Cold Storage", "सर्विस, टेंट, वाहन व कोल्ड स्टोरेज बुकिंग"),
@@ -1971,7 +2054,9 @@ fun WalkInBookingSection(
                 )
             }
         }
+        }
     }
+}
 }
 
 @Composable

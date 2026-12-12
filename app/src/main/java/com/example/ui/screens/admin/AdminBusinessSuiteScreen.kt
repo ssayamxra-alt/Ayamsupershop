@@ -81,12 +81,14 @@ import com.example.data.model.ConnectionStatus
 import com.example.data.model.HardwareDeviceEntity
 import com.example.data.model.HardwareInterface
 import com.example.data.model.HardwareType
+import com.example.data.model.PaymentMode
 import com.example.data.model.PrintPageSize
 import com.example.data.model.PrintSettings
 import com.example.data.model.TransactionEntity
 import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
 import com.example.data.model.VaultLedgerEntryEntity
+import com.example.ui.components.AmcSectionHeaderAndList
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PrintPageSizeSearchableDropdown
@@ -104,6 +106,7 @@ import com.example.util.S
 @Composable
 fun AdminBusinessSuiteScreen(
     lang: AppLang,
+    currentUser: UserEntity,
     amcContracts: List<AmcContractEntity>,
     users: List<UserEntity>,
     transactions: List<TransactionEntity>,
@@ -114,6 +117,10 @@ fun AdminBusinessSuiteScreen(
     isVaultUnlocked: Boolean,
     vaultLedger: List<VaultLedgerEntryEntity>,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit,
+    onApproveAmc: (AmcContractEntity) -> Unit,
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
     onDeleteAmc: (String) -> Unit,
     onSaveHardware: (String?, String, HardwareType, HardwareInterface, String, String, String) -> Unit,
     onToggleHardware: (HardwareDeviceEntity) -> Unit,
@@ -161,7 +168,20 @@ fun AdminBusinessSuiteScreen(
         }
 
         when (selectedTab) {
-            0 -> AmcManagerTab(lang, amcContracts, onSaveAmc, onDeleteAmc)
+            0 -> AmcManagerTab(
+                lang = lang,
+                currentUser = currentUser,
+                users = users,
+                contracts = amcContracts,
+                transactions = transactions,
+                onSave = onSaveAmc,
+                onApprove = onApproveAmc,
+                onGenerateFeeInvoice = onGenerateAmcFeeInvoice,
+                onViewInvoice = onViewInvoice,
+                onPrintAmcTerms = onPrintAmcTerms,
+                onShareAmcPdf = onShareAmcPdf,
+                onDelete = onDeleteAmc
+            )
             1 -> WhatsAppCrmTab(lang, users)
             2 -> HardwareManagerTab(
                 lang = lang,
@@ -197,13 +217,18 @@ fun AdminBusinessSuiteScreen(
 @Composable
 private fun AmcManagerTab(
     lang: AppLang,
+    currentUser: UserEntity,
+    users: List<UserEntity>,
     contracts: List<AmcContractEntity>,
+    transactions: List<TransactionEntity>,
     onSave: (AmcContractEntity, Boolean) -> Unit,
+    onApprove: (AmcContractEntity) -> Unit,
+    onGenerateFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit,
+    onViewInvoice: (TransactionEntity) -> Unit,
+    onPrintAmcTerms: (AmcContractEntity) -> Unit,
+    onShareAmcPdf: (AmcContractEntity) -> Unit,
     onDelete: (String) -> Unit
 ) {
-    var editing by remember { mutableStateOf<AmcContractEntity?>(null) }
-    var isNew by remember { mutableStateOf(false) }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -212,148 +237,24 @@ private fun AmcManagerTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = S.t(lang, "AMC Contract Management", "AMC अनुबंध प्रबंधन"),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Button(
-                    onClick = {
-                        isNew = true
-                        editing = AmcContractEntity(
-                            contractId = "",
-                            customerId = "",
-                            customerName = "",
-                            customerMobile = "",
-                            equipmentOrService = "",
-                            startDate = "2026-11-28",
-                            endDate = "2027-11-27",
-                            contractValue = 1500.0
-                        )
-                    }
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(S.t(lang, "Add AMC", "AMC जोड़ें"))
-                }
-            }
+            AmcSectionHeaderAndList(
+                lang = lang,
+                currentUser = currentUser,
+                users = users,
+                contracts = contracts,
+                transactions = transactions,
+                isMasterAdmin = true,
+                allowCustomerSwitch = true,
+                onSaveAmc = onSave,
+                onApproveAmc = onApprove,
+                onGenerateAmcFeeInvoice = onGenerateFeeInvoice,
+                onViewInvoice = onViewInvoice,
+                onPrintAmcTerms = onPrintAmcTerms,
+                onShareAmcPdf = onShareAmcPdf,
+                onDeleteAmc = onDelete,
+                testTagPrefix = "admin_amc"
+            )
         }
-
-        if (contracts.isEmpty()) {
-            item {
-                EmptyStateCard(
-                    icon = Icons.Default.Description,
-                    title = S.t(lang, "No AMC Contracts Yet", "कोई AMC अनुबंध नहीं"),
-                    subtitle = S.t(lang, "Add Annual Maintenance Contracts for regular service customers.", "नियमित ग्राहकों के लिए वार्षिक रखरखाव अनुबंध जोड़ें।")
-                )
-            }
-        } else {
-            items(contracts, key = { it.contractId }) { c ->
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${c.contractId} • ${c.customerName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${c.equipmentOrService} • ${c.customerMobile}",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                                Text(
-                                    text = "${c.startDate} → ${c.endDate} | ${S.formatCurrency(c.contractValue)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = AyamMonoFontFamily,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Row {
-                                IconButton(onClick = {
-                                    isNew = false
-                                    editing = c
-                                }) {
-                                    Icon(Icons.Default.Edit, contentDescription = S.t(lang, "Edit", "संपादित"))
-                                }
-                                IconButton(onClick = { onDelete(c.contractId) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = S.t(lang, "Delete", "हटाएँ"), tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    editing?.let { c ->
-        var custName by remember { mutableStateOf(c.customerName) }
-        var custMobile by remember { mutableStateOf(c.customerMobile) }
-        var equip by remember { mutableStateOf(c.equipmentOrService) }
-        var start by remember { mutableStateOf(c.startDate) }
-        var end by remember { mutableStateOf(c.endDate) }
-        var valueStr by remember { mutableStateOf(c.contractValue.toString()) }
-        var notes by remember { mutableStateOf(c.notes) }
-
-        AlertDialog(
-            onDismissRequest = { editing = null },
-            title = { Text(if (isNew) S.t(lang, "New AMC Contract", "नया AMC अनुबंध") else S.t(lang, "Edit ${c.contractId}", "${c.contractId} संपादित")) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .imePadding(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(value = custName, onValueChange = { custName = it }, label = { Text(S.t(lang, "Customer Name", "ग्राहक नाम")) }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = custMobile, onValueChange = { custMobile = it }, label = { Text(S.t(lang, "Mobile", "मोबाइल")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = equip, onValueChange = { equip = it }, label = { Text(S.t(lang, "Equipment / Service Covered", "उपकरण / सेवा")) }, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = start, onValueChange = { start = it }, label = { Text(S.t(lang, "Start", "प्रारंभ")) }, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = end, onValueChange = { end = it }, label = { Text(S.t(lang, "End", "समाप्ति")) }, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = valueStr, onValueChange = { valueStr = it }, label = { Text(S.t(lang, "Value ₹", "राशि ₹")) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text(S.t(lang, "Notes", "विवरण")) }, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (custName.isNotBlank() && equip.isNotBlank()) {
-                        onSave(
-                            c.copy(
-                                customerName = custName.trim(),
-                                customerMobile = custMobile.trim(),
-                                equipmentOrService = equip.trim(),
-                                startDate = start.trim(),
-                                endDate = end.trim(),
-                                contractValue = valueStr.toDoubleOrNull() ?: 0.0,
-                                notes = notes.trim()
-                            ),
-                            isNew
-                        )
-                        editing = null
-                    }
-                }) { Text(S.t(lang, "Save", "सेव करें")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }) { Text(S.t(lang, "Cancel", "रद्द")) }
-            }
-        )
     }
 }
 

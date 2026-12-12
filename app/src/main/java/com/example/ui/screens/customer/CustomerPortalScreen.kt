@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,6 +61,9 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -82,6 +86,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AmcContractEntity
+import com.example.data.model.AmcContractHelper
 import com.example.data.model.AppLang
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
@@ -103,6 +109,7 @@ import com.example.data.model.UnitConversionHelper
 import com.example.data.model.UserEntity
 import com.example.data.model.VehicleSubType
 import com.example.ui.components.AccountMyHistoryView
+import com.example.ui.components.AmcSectionHeaderAndList
 import com.example.ui.components.AyamTopAppBar
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.CalendarDatePickerField
@@ -136,6 +143,7 @@ fun CustomerPortalScreen(
     deliveries: List<HomeDeliveryEntity>,
     farmerListings: List<FarmerSellListingEntity>,
     bookings: List<ServiceBookingEntity>,
+    amcContracts: List<AmcContractEntity> = emptyList(),
     transactions: List<TransactionEntity>,
     snackbarHostState: SnackbarHostState,
     navigateToHistoryTrigger: Int = 0,
@@ -153,7 +161,14 @@ fun CustomerPortalScreen(
     onSubmitFarmerSellCart: (Boolean, PaymentMode) -> Unit,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
     onCancelBooking: (ServiceBookingEntity) -> Unit,
-    onViewInvoice: (TransactionEntity) -> Unit
+    onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
+    onDeleteAmc: (String) -> Unit = {},
+    onViewInvoice: (TransactionEntity) -> Unit,
+    storeSyncCode: String = com.example.data.local.PreferencesManager.DEFAULT_STORE_CODE,
+    onSyncProfileToStore: (String) -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -234,7 +249,9 @@ fun CustomerPortalScreen(
                         onRemoveItem = onRemoveShopItem,
                         onCheckout = onCheckoutShop,
                         onDirectShopInvoiceAction = onDirectShopInvoiceAction,
-                        onViewInvoice = onViewInvoice
+                        onViewInvoice = onViewInvoice,
+                        storeSyncCode = storeSyncCode,
+                        onSyncProfileToStore = onSyncProfileToStore
                     )
                     1 -> FarmerSellTab(
                         lang = lang,
@@ -252,9 +269,15 @@ fun CustomerPortalScreen(
                         currentUser = currentUser,
                         inventory = inventory,
                         myBookings = bookings.filter { it.customerId == currentUser.uniqueId },
+                        amcContracts = amcContracts,
                         transactions = transactions,
                         onCreateBooking = onCreateBooking,
                         onCancelBooking = onCancelBooking,
+                        onSaveAmc = onSaveAmc,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
+                        onDeleteAmc = onDeleteAmc,
                         onViewInvoice = onViewInvoice
                     )
                     3 -> CustomerHistoryTab(
@@ -285,8 +308,11 @@ private fun ShopAndHomeDeliveryTab(
     onRemoveItem: (Int) -> Unit,
     onCheckout: (String, PaymentMode, Boolean) -> Unit,
     onDirectShopInvoiceAction: (String, PaymentMode, Boolean, PostBillActionType) -> Unit,
-    onViewInvoice: (TransactionEntity) -> Unit
+    onViewInvoice: (TransactionEntity) -> Unit,
+    storeSyncCode: String = com.example.data.local.PreferencesManager.DEFAULT_STORE_CODE,
+    onSyncProfileToStore: (String) -> Unit = {}
 ) {
+    var syncCodeInput by remember(storeSyncCode) { mutableStateOf(storeSyncCode) }
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ItemCategory?>(null) }
     var showManualEntry by remember { mutableStateOf(false) }
@@ -316,6 +342,53 @@ private fun ShopAndHomeDeliveryTab(
     ) {
         item {
             StoreHeroBannerCard(lang = lang, gstNumber = gstNumber)
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("customer_store_sync_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = S.t(
+                            lang,
+                            "Store Sync Link • Sync Profile to Master Admin",
+                            "स्टोर सिंक लिंक • प्रोफ़ाइल को मास्टर एडमिन से जोड़ें"
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = syncCodeInput,
+                            onValueChange = { syncCodeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } },
+                            label = { Text(S.t(lang, "Shop Sync Code", "शॉप सिंक कोड")) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("customer_store_sync_code_input")
+                        )
+                        FilledTonalButton(
+                            onClick = { onSyncProfileToStore(syncCodeInput) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("customer_sync_profile_btn")
+                        ) {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(S.t(lang, "Sync to Admin", "एडमिन से सिंक"))
+                        }
+                    }
+                }
+            }
         }
 
         // Live Order & Delivery Tracking
@@ -1093,11 +1166,22 @@ private fun CustomerServiceBookingTab(
     currentUser: UserEntity,
     inventory: List<InventoryItemEntity>,
     myBookings: List<ServiceBookingEntity>,
+    amcContracts: List<AmcContractEntity>,
     transactions: List<TransactionEntity>,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
     onCancelBooking: (ServiceBookingEntity) -> Unit,
+    onSaveAmc: (AmcContractEntity, Boolean) -> Unit,
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit,
+    onPrintAmcTerms: (AmcContractEntity) -> Unit,
+    onShareAmcPdf: (AmcContractEntity) -> Unit,
+    onDeleteAmc: (String) -> Unit,
     onViewInvoice: (TransactionEntity) -> Unit
 ) {
+    var serviceSectionMode by remember { mutableIntStateOf(0) }
+    val myAmcCount = remember(amcContracts, currentUser.uniqueId, currentUser.mobile) {
+        AmcContractHelper.filterForUserAccount(amcContracts, currentUser).size
+    }
+
     var category by remember { mutableStateOf(BookingCategory.ELECTRICIAN) }
     var vehicleSub by remember { mutableStateOf(VehicleSubType.TRACTOR_HAL) }
     var coldChamber by remember { mutableStateOf(ColdStorageChamberType.CHILLED_PRODUCE) }
@@ -1115,13 +1199,66 @@ private fun CustomerServiceBookingTab(
 
     val wordCount = work1.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
-        contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 84.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            SegmentedButton(
+                selected = serviceSectionMode == 0,
+                onClick = { serviceSectionMode = 0 },
+                shape = SegmentedButtonDefaults.itemShape(0, 2),
+                modifier = Modifier.testTag("cust_service_mode_booking")
+            ) {
+                Text(S.t(lang, "Service Booking", "सर्विस बुकिंग"), maxLines = 1)
+            }
+            SegmentedButton(
+                selected = serviceSectionMode == 1,
+                onClick = { serviceSectionMode = 1 },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.testTag("cust_service_mode_amc")
+            ) {
+                Text(S.t(lang, "AMC ($myAmcCount)", "AMC अनुबंध ($myAmcCount)"), maxLines = 1)
+            }
+        }
+
+        if (serviceSectionMode == 1) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 84.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    AmcSectionHeaderAndList(
+                        lang = lang,
+                        currentUser = currentUser,
+                        users = listOf(currentUser),
+                        contracts = amcContracts,
+                        transactions = transactions,
+                        isMasterAdmin = false,
+                        allowCustomerSwitch = false,
+                        onSaveAmc = onSaveAmc,
+                        onApproveAmc = null,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onViewInvoice = onViewInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
+                        onDeleteAmc = onDeleteAmc,
+                        testTagPrefix = "cust_amc"
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 84.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
         item {
             Text(
                 S.t(lang, "Service, Tent, Vehicle & Cold Storage", "सर्विस, टेंट, वाहन व कोल्ड स्टोरेज बुकिंग"),
@@ -1467,7 +1604,9 @@ private fun CustomerServiceBookingTab(
                 }
             }
         }
+        }
     }
+}
 }
 
 @Composable

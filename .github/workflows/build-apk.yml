@@ -91,30 +91,42 @@ jobs:
         run: |
           if [ -f app/google-services.json ]; then
             echo "Using repository app/google-services.json"
+            echo "- Firebase google-services.json: found in repository" >> "$GITHUB_STEP_SUMMARY"
           elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
             echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON secret"
+            echo "- Firebase google-services.json: restored from GOOGLE_SERVICES_JSON secret" >> "$GITHUB_STEP_SUMMARY"
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
             echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+            echo "- Firebase google-services.json: restored from GOOGLE_SERVICES_JSON_BASE64 secret" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::warning::app/google-services.json is missing and GOOGLE_SERVICES_JSON secret is not set. Add GOOGLE_SERVICES_JSON to GitHub Repository Secrets for Google Sign-In and Firebase Firestore runtime support."
+            echo "::warning::app/google-services.json is missing and GOOGLE_SERVICES_JSON secret is not set. Add GOOGLE_SERVICES_JSON to GitHub Repository Secrets for automatic Firebase setup, or import google-services.json inside the app on first launch."
+            {
+              echo "### Action Needed for Firebase Cloud Sign-In"
+              echo "- \`app/google-services.json\` was not found and \`GOOGLE_SERVICES_JSON\` secret is empty."
+              echo "- Add **GOOGLE_SERVICES_JSON** in GitHub Repo **Settings > Secrets and variables > Actions** and re-run this workflow (or import \`google-services.json\` inside the app screen)."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Prepare debug signing keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          KEYSTORE_SOURCE="repository"
           if [ -f debug.keystore ]; then
             echo "Using existing debug.keystore"
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > debug.keystore
             echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
+            KEYSTORE_SOURCE="DEBUG_KEYSTORE_BASE64 secret"
           elif [ -f debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
             echo "Decoded debug.keystore from debug.keystore.base64"
+            KEYSTORE_SOURCE="debug.keystore.base64"
           else
             echo "debug.keystore.base64 not found in repo; generating CI debug.keystore (alias=androiddebugkey)"
+            KEYSTORE_SOURCE="auto-generated CI keystore (add DEBUG_KEYSTORE_BASE64 secret or add this SHA-1 to Firebase)"
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
@@ -125,7 +137,12 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
+          SHA1_LINE="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E 'SHA1:' | head -n 1 || true)"
+          echo "$SHA1_LINE"
+          {
+            echo "- Debug Keystore source: $KEYSTORE_SOURCE"
+            echo "- $SHA1_LINE"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v5
@@ -155,6 +172,17 @@ jobs:
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_PATH"
+          unzip -t "$APK_PATH" >/dev/null
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -r | head -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs -v "$APK_PATH"
+          fi
+          GS_VALUES="$(find app/build/generated/res/processDebugGoogleServices -name '*.xml' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$GS_VALUES" ] && grep -q 'google_app_id' "$GS_VALUES"; then
+            echo "- Firebase resources bundled in APK: YES" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Firebase resources bundled in APK: NO (import google-services.json inside app or add GOOGLE_SERVICES_JSON secret)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           ls -lh "$APK_PATH"
 
       - name: Run Unit Tests

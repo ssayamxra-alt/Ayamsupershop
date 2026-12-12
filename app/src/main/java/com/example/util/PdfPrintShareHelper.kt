@@ -16,8 +16,14 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.core.content.FileProvider
+import com.example.data.model.AmcContractEntity
+import com.example.data.model.AmcContractHelper
 import com.example.data.model.AppLang
+import com.example.data.model.BarcodeLabelCalculator
 import com.example.data.model.CartLineItem
 import com.example.data.model.InventoryItemEntity
 import com.example.data.model.LowStockDraftEntry
@@ -277,26 +283,32 @@ object PdfPrintShareHelper {
             line: CartLineItem,
             barcode: String
         ) {
-            val pad = (minOf(width, height) * 0.06f).coerceIn(3f, 10f)
-            val headerSize = (height * 0.14f).coerceIn(5.5f, 11f)
-            val itemSize = (height * 0.14f).coerceIn(5.5f, 11f)
-            val codeSize = (height * 0.12f).coerceIn(5f, 9.5f)
-            titlePaint.textSize = headerSize
-            subPaint.textSize = itemSize
+            val pad = (minOf(width, height) * 0.055f).coerceIn(3f, 10f)
+            val headerSize = (height * 0.115f).coerceIn(5.0f, 10f)
+            val itemSize = (height * 0.125f).coerceIn(5.2f, 10.5f)
+            val priceSize = (height * 0.13f).coerceIn(5.5f, 11f)
+            val codeSize = (height * 0.11f).coerceIn(4.8f, 9f)
 
             canvas.drawRect(left, top, left + width, top + height, borderPaint)
 
+            titlePaint.textSize = headerSize
             var cy = top + pad + headerSize
             val shopTitle = if (width < 150f) "AYAM SUPER SHOP" else "AYAM SUPER SHOP - MAHULI CHAUK"
             canvas.drawText(shopTitle, left + pad, cy, titlePaint)
-            cy += itemSize + 2f
 
-            val maxChars = ((width - 2f * pad) / (itemSize * 0.52f)).toInt().coerceIn(10, 34)
-            val lineLabel = "${line.itemName.take(maxChars)} | ₹${"%.2f".format(line.rate)}/${line.unit.code}"
-            canvas.drawText(lineLabel.take(maxChars + 10), left + pad, cy, titlePaint)
+            titlePaint.textSize = itemSize
+            cy += itemSize + 1.5f
+            val maxNameChars = ((width - 2f * pad) / (itemSize * 0.54f)).toInt().coerceIn(12, 36)
+            canvas.drawText(line.itemName.take(maxNameChars), left + pad, cy, titlePaint)
 
-            val barsTop = (cy + 3f).coerceAtMost(top + height - pad - codeSize - 8f)
-            val barsBottom = (top + height - pad - codeSize - 3f).coerceAtLeast(barsTop + 8f)
+            titlePaint.textSize = priceSize
+            cy += priceSize + 1.5f
+            val qtyPriceLine = BarcodeLabelCalculator.buildLabelQuantityPriceText(line)
+            val maxPriceChars = ((width - 2f * pad) / (priceSize * 0.52f)).toInt().coerceIn(12, 36)
+            canvas.drawText(qtyPriceLine.take(maxPriceChars), left + pad, cy, titlePaint)
+
+            val barsTop = (cy + 2.5f).coerceAtMost(top + height - pad - codeSize - 8f)
+            val barsBottom = (top + height - pad - codeSize - 2.5f).coerceAtLeast(barsTop + 8f)
             val availBarWidth = (width - 2f * pad).coerceAtLeast(30f)
             val unitStep = (availBarWidth / (barcode.length.coerceAtLeast(1) * 4.5f)).coerceIn(0.8f, 2.2f)
             var bx = left + pad
@@ -904,6 +916,273 @@ object PdfPrintShareHelper {
         }
         context.startActivity(
             Intent.createChooser(intent, S.t(lang, "Save / Share Low Stock PDF", "कम स्टॉक PDF सेव / शेयर करें"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
+    fun buildAmcTermsPdfDocument(
+        contract: AmcContractEntity,
+        customerAddress: String,
+        gstNumber: String,
+        lang: AppLang,
+        settings: PrintSettings = PrintSettings()
+    ): PdfDocument {
+        val chosenSize = if (settings.billPageSize.widthPt >= 380) settings.billPageSize else PrintPageSize.PAPER_A4
+        val pageWidth = chosenSize.widthPt.coerceAtLeast(380)
+        val pageHeight = chosenSize.heightPt.coerceAtLeast(520)
+        val scale = (pageWidth / 595f).coerceIn(0.72f, 1.3f)
+        val margin = (30f * scale).coerceIn(18f, 40f)
+        val usableW = (pageWidth - margin * 2f).toInt().coerceAtLeast(180)
+        val rightEdge = pageWidth - margin
+
+        val doc = PdfDocument()
+        val shopTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(11, 93, 71)
+            textSize = 15f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(15, 76, 129)
+            textSize = 11.5f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val boldPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 10.2f * scale
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.DKGRAY
+            textSize = 9.4f * scale
+        }
+        val linePaint = Paint().apply {
+            color = Color.LTGRAY
+            strokeWidth = 1f
+        }
+
+        var pageNum = 1
+        var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+        var canvas = page.canvas
+        var y = margin + 4f
+
+        fun buildLayout(text: String, paint: TextPaint): StaticLayout =
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, usableW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(2f * scale, 1.05f)
+                .setIncludePad(false)
+                .build()
+
+        fun ensureSpace(neededHeight: Float) {
+            if (y + neededHeight > pageHeight - margin) {
+                doc.finishPage(page)
+                pageNum += 1
+                page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+                canvas = page.canvas
+                y = margin + 4f
+            }
+        }
+
+        fun drawWrapped(text: String, paint: TextPaint, extraGap: Float = 4f * scale) {
+            if (text.isBlank()) return
+            val layout = buildLayout(text, paint)
+            ensureSpace(layout.height + extraGap)
+            canvas.save()
+            canvas.translate(margin, y)
+            layout.draw(canvas)
+            canvas.restore()
+            y += layout.height + extraGap
+        }
+
+        fun drawRule() {
+            ensureSpace(10f * scale)
+            canvas.drawLine(margin, y, rightEdge, y, linePaint)
+            y += 8f * scale
+        }
+
+        // 1. Shop Header with Name, Address & Mobile
+        drawWrapped("${S.BUSINESS_NAME_EN} / ${S.BUSINESS_NAME_HI}", shopTitlePaint, 3f * scale)
+        drawWrapped(
+            "${S.t(lang, "Shop Address", "दुकान पता")}: ${S.BUSINESS_ADDR_EN} (${S.BUSINESS_ADDR_HI})  |  ${S.t(lang, "Shop Mobile", "दुकान मोबाइल")}: ${S.BUSINESS_MOBILE}",
+            boldPaint,
+            2f * scale
+        )
+        if (gstNumber.isNotBlank()) {
+            drawWrapped("Store GSTIN: $gstNumber", bodyPaint, 4f * scale)
+        }
+        drawRule()
+
+        // 2. Document Title
+        drawWrapped(
+            S.t(
+                lang,
+                "APPROVED ANNUAL MAINTENANCE CONTRACT (AMC) & TERMS",
+                "स्वीकृत वार्षिक रखरखाव अनुबंध (AMC) एवं नियम-शर्तें"
+            ),
+            sectionPaint,
+            6f * scale
+        )
+
+        // 3. Customer Details (Name, ID, Mobile, Address)
+        val resolvedAddr = customerAddress.ifBlank { contract.customerAddress }.ifBlank { "Mahuli Chauk" }
+        drawWrapped(
+            "${S.t(lang, "Customer", "ग्राहक")}: ${contract.customerName} (${contract.customerId.ifBlank { "CUSTOMER" }})",
+            boldPaint,
+            2f * scale
+        )
+        drawWrapped(
+            "${S.t(lang, "Customer Mobile", "ग्राहक मोबाइल")}: ${contract.customerMobile}  |  ${S.t(lang, "Customer Address", "ग्राहक पता")}: $resolvedAddr",
+            bodyPaint,
+            5f * scale
+        )
+
+        // 4. Contract & Fee Details
+        val routineDate = contract.routineServiceDate.ifBlank { contract.startDate }
+        val statusText = S.amcStatus(lang, AmcContractHelper.effectiveStatus(contract))
+        drawWrapped(
+            "${S.t(lang, "Contract ID", "अनुबंध क्र.")}: ${contract.contractId}  |  ${S.t(lang, "Status", "स्थिति")}: $statusText",
+            boldPaint,
+            2f * scale
+        )
+        drawWrapped(
+            "${S.t(lang, "Service Covered", "कवर सेवा")}: ${contract.equipmentOrService}",
+            bodyPaint,
+            2f * scale
+        )
+        drawWrapped(
+            "${S.t(lang, "Contract Period", "अनुबंध अवधि")}: ${contract.startDate} → ${contract.endDate}  |  ${S.t(lang, "Routine Service Date", "रूटीन सर्विस तिथि")}: $routineDate",
+            boldPaint,
+            2f * scale
+        )
+        drawWrapped(
+            "${S.t(lang, "Annual AMC Fee", "वार्षिक AMC शुल्क")}: ₹${"%.2f".format(contract.contractValue)}  |  ${S.t(lang, "Payment Mode", "भुगतान माध्यम")}: ${S.payment(lang, contract.paymentMode)}  |  ${S.t(lang, "Fee Invoice", "शुल्क बिल")}: ${contract.invoiceNo.ifBlank { S.t(lang, "Pending", "शेष") }}",
+            bodyPaint,
+            2f * scale
+        )
+        if (contract.missedRoutineCount > 0) {
+            drawWrapped(
+                S.t(
+                    lang,
+                    "Missed Routine Service Count: ${contract.missedRoutineCount}" +
+                        if (contract.isAmcVoidedByMissedRoutine) " (AMC VOID >2 misses — Service Charge + Parts billing applies)" else "",
+                    "चूकी रूटीन सर्विस संख्या: ${contract.missedRoutineCount}" +
+                        if (contract.isAmcVoidedByMissedRoutine) " (2 से अधिक चूक — सर्विस चार्ज व पार्ट्स बिल लागू)" else ""
+                ),
+                boldPaint,
+                3f * scale
+            )
+        }
+        drawRule()
+
+        // 5. Bilingual Terms & Conditions (7 Points)
+        drawWrapped(
+            S.t(
+                lang,
+                "AMC TERMS & CONDITIONS (ENGLISH & HINDI)",
+                "AMC नियम एवं शर्तें (अंग्रेज़ी एवं हिंदी)"
+            ),
+            sectionPaint,
+            5f * scale
+        )
+        val points = AmcContractHelper.bilingualTermsAndConditions(
+            startDate = contract.startDate,
+            endDate = contract.endDate,
+            routineServiceDate = routineDate
+        )
+        points.forEach { pt ->
+            drawWrapped(pt.titleEn, boldPaint, 1.5f * scale)
+            drawWrapped(pt.titleHi, boldPaint, 2f * scale)
+            drawWrapped(pt.bodyEn, bodyPaint, 2f * scale)
+            drawWrapped(pt.bodyHi, bodyPaint, 6f * scale)
+        }
+
+        drawRule()
+        val acceptedLine = if (contract.termsAccepted) {
+            "${S.t(lang, "Customer Accepted T&C on", "ग्राहक द्वारा नियम स्वीकृत दिनांक")}: ${contract.acceptedAt.ifBlank { contract.startDate }}"
+        } else {
+            S.t(lang, "Customer Acceptance: Pending", "ग्राहक स्वीकृति: शेष")
+        }
+        drawWrapped(acceptedLine, boldPaint, 4f * scale)
+        drawWrapped(
+            "${S.t(lang, "Master Admin Seal / Signature", "मास्टर एडमिन मुहर / हस्ताक्षर")}: _____________________     ${S.t(lang, "Customer Signature", "ग्राहक हस्ताक्षर")}: _____________________",
+            bodyPaint,
+            4f * scale
+        )
+
+        doc.finishPage(page)
+        return doc
+    }
+
+    fun printAmcWithTerms(
+        context: Context,
+        contract: AmcContractEntity,
+        customerAddress: String,
+        gstNumber: String,
+        lang: AppLang,
+        settings: PrintSettings = PrintSettings()
+    ) {
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val pageSize = if (settings.billPageSize.widthPt >= 380) settings.billPageSize else PrintPageSize.PAPER_A4
+        val adapter = object : PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: PrintAttributes?,
+                newAttributes: PrintAttributes,
+                cancellationSignal: CancellationSignal?,
+                callback: LayoutResultCallback,
+                extras: Bundle?
+            ) {
+                if (cancellationSignal?.isCanceled == true) {
+                    callback.onLayoutCancelled()
+                    return
+                }
+                val info = PrintDocumentInfo.Builder("AYAM_AMC_${contract.contractId}.pdf")
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                    .build()
+                callback.onLayoutFinished(info, true)
+            }
+
+            override fun onWrite(
+                pages: Array<out PageRange>?,
+                destination: ParcelFileDescriptor,
+                cancellationSignal: CancellationSignal?,
+                callback: WriteResultCallback
+            ) {
+                val doc = buildAmcTermsPdfDocument(contract, customerAddress, gstNumber, lang, settings)
+                try {
+                    FileOutputStream(destination.fileDescriptor).use { out -> doc.writeTo(out) }
+                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (e: Exception) {
+                    callback.onWriteFailed(e.message)
+                } finally {
+                    doc.close()
+                }
+            }
+        }
+        printManager.print("AYAM_AMC_${contract.contractId}", adapter, buildPrintAttributes(pageSize))
+    }
+
+    fun shareAmcWithTermsPdf(
+        context: Context,
+        contract: AmcContractEntity,
+        customerAddress: String,
+        gstNumber: String,
+        lang: AppLang,
+        settings: PrintSettings = PrintSettings()
+    ) {
+        val doc = buildAmcTermsPdfDocument(contract, customerAddress, gstNumber, lang, settings)
+        val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
+        val file = File(dir, "AMC_${contract.contractId}_Terms.pdf")
+        FileOutputStream(file).use { out -> doc.writeTo(out) }
+        doc.close()
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "AMC ${contract.contractId} & Terms - ${S.BUSINESS_NAME_EN}")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, S.t(lang, "Save / Share AMC PDF", "AMC PDF सेव / शेयर करें"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }

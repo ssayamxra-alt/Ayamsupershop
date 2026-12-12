@@ -159,6 +159,14 @@ enum class ProduceStatus(val labelEn: String, val labelHi: String) {
     DENIED("Denied", "अस्वीकृत")
 }
 
+enum class AmcContractStatus(val labelEn: String, val labelHi: String) {
+    AWAITING_CUSTOMER_ACCEPTANCE("Awaiting Customer Accept", "ग्राहक स्वीकृति लंबित"),
+    PENDING_ADMIN_APPROVAL("Pending Master Admin Approval", "मास्टर एडमिन स्वीकृति लंबित"),
+    APPROVED_ACTIVE("Approved & Active", "स्वीकृत व सक्रिय"),
+    RENEWAL_PENDING("Renewal Pending Approval", "नवीनीकरण स्वीकृति लंबित"),
+    EXPIRED("Contract Ended", "अनुबंध समाप्त")
+}
+
 enum class HardwareType(val labelEn: String, val labelHi: String) {
     THERMAL_PRINTER("Thermal Receipt Printer", "थर्मल रसीद प्रिंटर"),
     BARCODE_PRINTER("Barcode Label Printer", "बारकोड लेबल प्रिंटर"),

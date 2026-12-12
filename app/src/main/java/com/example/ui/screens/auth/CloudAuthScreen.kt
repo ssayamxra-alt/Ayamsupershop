@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
@@ -30,12 +34,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,19 +67,21 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.whenResumed
 import com.example.data.model.AppLang
+import com.example.data.remote.RuntimeFirebaseInitializer
 import com.example.ui.components.AyamTopAppBar
 import com.example.ui.components.StoreHeroBannerCard
+import com.example.ui.theme.AyamMonoFontFamily
 import com.example.util.S
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,15 +97,18 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-internal fun isFirebaseAvailable(context: Context): Boolean = runCatching {
-    FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
-}.getOrDefault(false)
+internal fun isFirebaseAvailable(context: Context): Boolean =
+    RuntimeFirebaseInitializer.isFirebaseAvailable(context)
 
 @SuppressLint("DiscouragedApi")
 internal fun resolveGoogleWebClientId(context: Context): String? {
     val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    val fromRes = if (resId != 0) {
+        runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+    return fromRes ?: RuntimeFirebaseInitializer.runtimeWebClientId?.takeIf { it.isNotBlank() }
 }
 
 internal fun classifyGoogleSignInError(lang: AppLang, error: Throwable): String {
@@ -371,13 +383,55 @@ fun CloudAuthScreen(
     lang: AppLang,
     firebaseConfigured: Boolean = true,
     onToggleLang: () -> Unit,
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onFirebaseConfigured: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var checkingAutoSignIn by remember(firebaseConfigured) { mutableStateOf(firebaseConfigured) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var pastedGoogleServicesJson by remember { mutableStateOf("") }
+    var showPasteJsonBox by remember { mutableStateOf(false) }
+
+    val applyRawJson: (String) -> Unit = { raw ->
+        RuntimeFirebaseInitializer.initializeFromJson(context, raw)
+            .onSuccess {
+                errorMessage = null
+                onFirebaseConfigured(raw.trim())
+            }
+            .onFailure { err ->
+                errorMessage = err.localizedMessage ?: S.t(
+                    lang,
+                    "Invalid google-services.json content.",
+                    "अमान्य google-services.json फ़ाइल/डेटा।"
+                )
+            }
+    }
+
+    val jsonFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val rawResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("Unable to read selected file.")
+                }
+            }
+            rawResult.onSuccess { text ->
+                pastedGoogleServicesJson = text
+                applyRawJson(text)
+            }.onFailure { err ->
+                errorMessage = err.localizedMessage ?: S.t(
+                    lang,
+                    "Could not open selected JSON file.",
+                    "चयनित JSON फ़ाइल नहीं खुल सकी।"
+                )
+            }
+        }
+    }
 
     LaunchedEffect(lifecycleOwner, firebaseConfigured) {
         if (!firebaseConfigured || !isFirebaseAvailable(context)) {
@@ -525,13 +579,99 @@ fun CloudAuthScreen(
                                 Text(
                                     text = S.t(
                                         lang,
-                                        "Cloud configuration (google-services.json) was not bundled into this APK build. Add GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 to GitHub Repository Secrets (or build directly from AI Studio / APK_DOWNLOAD) and reinstall.",
-                                        "इस APK बिल्ड में Firebase कॉन्फ़िगरेशन (google-services.json) शामिल नहीं है। GitHub Secrets में GOOGLE_SERVICES_JSON व DEBUG_KEYSTORE_BASE64 जोड़कर APK दोबारा बनाएँ।"
+                                        "Cloud configuration (google-services.json) was not bundled into this APK build. Add GOOGLE_SERVICES_JSON and DEBUG_KEYSTORE_BASE64 to GitHub Repository Secrets, or import google-services.json directly below.",
+                                        "इस APK बिल्ड में Firebase कॉन्फ़िगरेशन (google-services.json) शामिल नहीं है। GitHub Secrets में GOOGLE_SERVICES_JSON व DEBUG_KEYSTORE_BASE64 जोड़ें, या नीचे सीधे google-services.json चुनें/पेस्ट करें।"
                                     ),
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(12.dp)
                                 )
+                            }
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("runtime_firebase_setup_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = S.t(
+                                            lang,
+                                            "Quick Fix on Phone: Import google-services.json",
+                                            "फ़ोन पर तुरंत समाधान: google-services.json जोड़ें"
+                                        ),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+
+                                    FilledTonalButton(
+                                        onClick = { jsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("pick_google_services_json_btn")
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            S.t(
+                                                lang,
+                                                "Select google-services.json File",
+                                                "google-services.json फ़ाइल चुनें"
+                                            )
+                                        )
+                                    }
+
+                                    TextButton(
+                                        onClick = { showPasteJsonBox = !showPasteJsonBox },
+                                        modifier = Modifier.align(Alignment.Start)
+                                    ) {
+                                        Text(
+                                            if (showPasteJsonBox)
+                                                S.t(lang, "Hide JSON Paste Box", "JSON पेस्ट बॉक्स छुपाएँ")
+                                            else
+                                                S.t(lang, "Or Paste google-services.json Text", "या google-services.json टेक्स्ट पेस्ट करें")
+                                        )
+                                    }
+
+                                    if (showPasteJsonBox) {
+                                        OutlinedTextField(
+                                            value = pastedGoogleServicesJson,
+                                            onValueChange = { pastedGoogleServicesJson = it },
+                                            label = {
+                                                Text(S.t(lang, "Paste google-services.json", "google-services.json पेस्ट करें"))
+                                            },
+                                            minLines = 4,
+                                            maxLines = 8,
+                                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = AyamMonoFontFamily),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("paste_google_services_json_input")
+                                        )
+                                        Button(
+                                            onClick = { applyRawJson(pastedGoogleServicesJson) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("apply_runtime_firebase_btn")
+                                        ) {
+                                            Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                S.t(
+                                                    lang,
+                                                    "Apply & Connect Firebase",
+                                                    "लागू करें और Firebase कनेक्ट करें"
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         } else {
                             if (checkingAutoSignIn) {

@@ -67,10 +67,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.local.PreferencesManager
 import com.example.data.model.AmcContractEntity
 import com.example.data.model.AppLang
 import com.example.data.model.BankAccountEntity
 import com.example.data.model.BankVaultConfig
+import com.example.data.model.BarcodePrintSpec
 import com.example.data.model.BookingStatus
 import com.example.data.model.CartLineItem
 import com.example.data.model.DeliveryStatus
@@ -85,6 +87,7 @@ import com.example.data.model.PaymentMode
 import com.example.data.model.PrintSettings
 import com.example.data.model.ProduceStatus
 import com.example.data.model.ServiceBookingEntity
+import com.example.data.model.StoreSyncLinkState
 import com.example.data.model.TransactionEntity
 import com.example.data.model.TransactionType
 import com.example.data.model.UserEntity
@@ -116,13 +119,19 @@ fun AdminPortalScreen(
     bankAccounts: List<BankAccountEntity>,
     isVaultUnlocked: Boolean,
     vaultLedger: List<VaultLedgerEntryEntity>,
+    storeSyncCode: String = PreferencesManager.DEFAULT_STORE_CODE,
+    storeSyncLinkState: StoreSyncLinkState = StoreSyncLinkState(),
+    pendingRemoteSyncCount: Int = 0,
     snackbarHostState: SnackbarHostState,
     onToggleLang: () -> Unit,
     onLogout: () -> Unit,
+    onUpdateStoreSyncCode: (String, Boolean) -> Unit = { _, _ -> },
+    onSyncRemoteCustomersNow: () -> Unit = {},
     onSaveGst: (String) -> Unit,
     onSaveInventoryItem: (InventoryItemEntity, Boolean) -> Unit,
     onDeleteInventoryItem: (String) -> Unit,
     onPrintItemBarcode: (InventoryItemEntity, Int) -> Unit,
+    onPrintBarcodeBatch: (List<BarcodePrintSpec>) -> Unit = {},
     onUpdateDelivery: (HomeDeliveryEntity, DeliveryStatus, UserEntity?) -> Unit,
     onDeleteDelivery: (String) -> Unit = {},
     onAssignBooking: (ServiceBookingEntity, UserEntity) -> Unit,
@@ -137,6 +146,10 @@ fun AdminPortalScreen(
     onDenyFarmerListing: (String) -> Unit,
     onRecordVendorPurchase: (UserEntity, List<CartLineItem>, PaymentMode, String, Boolean, Double, String) -> Unit,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit,
+    onApproveAmc: (AmcContractEntity) -> Unit,
+    onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
+    onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
+    onShareAmcPdf: (AmcContractEntity) -> Unit = {},
     onDeleteAmc: (String) -> Unit,
     onSaveHardware: (String?, String, HardwareType, HardwareInterface, String, String, String) -> Unit,
     onToggleHardware: (HardwareDeviceEntity) -> Unit,
@@ -232,6 +245,7 @@ fun AdminPortalScreen(
                         users = users,
                         printSettings = printSettings,
                         onPrintItemBarcode = onPrintItemBarcode,
+                        onPrintBarcodeBatch = onPrintBarcodeBatch,
                         onSaveItem = onSaveInventoryItem,
                         onDeleteItem = onDeleteInventoryItem
                     )
@@ -257,6 +271,11 @@ fun AdminPortalScreen(
                         transactions = transactions,
                         bookings = bookings,
                         farmerListings = farmerListings,
+                        storeSyncCode = storeSyncCode,
+                        storeSyncLinkState = storeSyncLinkState,
+                        pendingRemoteSyncCount = pendingRemoteSyncCount,
+                        onUpdateStoreSyncCode = onUpdateStoreSyncCode,
+                        onSyncRemoteCustomersNow = onSyncRemoteCustomersNow,
                         onSaveUser = onSaveUser,
                         onDeleteUser = onDeleteUser,
                         onViewInvoice = onViewInvoice,
@@ -267,6 +286,7 @@ fun AdminPortalScreen(
                     )
                     4 -> AdminBusinessSuiteScreen(
                         lang = lang,
+                        currentUser = currentUser,
                         amcContracts = amcContracts,
                         users = users,
                         transactions = transactions,
@@ -277,6 +297,10 @@ fun AdminPortalScreen(
                         isVaultUnlocked = isVaultUnlocked,
                         vaultLedger = vaultLedger,
                         onSaveAmc = onSaveAmc,
+                        onApproveAmc = onApproveAmc,
+                        onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
+                        onPrintAmcTerms = onPrintAmcTerms,
+                        onShareAmcPdf = onShareAmcPdf,
                         onDeleteAmc = onDeleteAmc,
                         onSaveHardware = onSaveHardware,
                         onToggleHardware = onToggleHardware,

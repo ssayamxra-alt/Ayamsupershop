@@ -1,5 +1,6 @@
 package com.example.util
 
+import com.example.data.model.AmcContractStatus
 import com.example.data.model.AppLang
 import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
@@ -45,6 +46,7 @@ object S {
     fun timeSlot(lang: AppLang, ts: TimeSlot) = t(lang, ts.labelEn, ts.labelHi)
     fun bookingStatus(lang: AppLang, bs: BookingStatus) = t(lang, bs.labelEn, bs.labelHi)
     fun produceStatus(lang: AppLang, ps: ProduceStatus) = t(lang, ps.labelEn, ps.labelHi)
+    fun amcStatus(lang: AppLang, status: AmcContractStatus) = t(lang, status.labelEn, status.labelHi)
     fun hwType(lang: AppLang, ht: HardwareType) = t(lang, ht.labelEn, ht.labelHi)
     fun hwIface(lang: AppLang, hi: HardwareInterface) = t(lang, hi.labelEn, hi.labelHi)
     fun connStatus(lang: AppLang, cs: ConnectionStatus) = t(lang, cs.labelEn, cs.labelHi)

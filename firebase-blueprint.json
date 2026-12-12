@@ -18,6 +18,7 @@
         "barcodePrinterId": { "type": "string", "description": "Configured Barcode Print Machine Device ID" },
         "barcodePrinterName": { "type": "string", "description": "Configured Barcode Print Machine Display Name" },
         "barcodePageSizeName": { "type": "string", "description": "Saved Barcode Print Page Size enum name" },
+        "storeSyncCode": { "type": "string", "description": "Admin Shop Sync Code linked in store_directory" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
       },
@@ -172,17 +173,29 @@
     },
     "AmcContract": {
       "title": "AmcContract",
-      "description": "Annual Maintenance Contract managed by Master Admin.",
+      "description": "Annual Maintenance Contract covering non-grocery service bookings with bilingual T&C acceptance, routine date & fee invoice.",
       "type": "object",
       "properties": {
         "customerId": { "type": "string" },
         "customerName": { "type": "string" },
         "customerMobile": { "type": "string" },
+        "customerAddress": { "type": "string" },
         "equipmentOrService": { "type": "string" },
+        "serviceCategoryName": { "type": "string", "enum": ["", "ELECTRICIAN", "PLUMBER", "APPLIANCE_REPAIR", "BICYCLE_SERVICE", "TENT_HOUSE", "VEHICLE_BOOKING", "COLD_STORAGE"] },
         "startDate": { "type": "string" },
         "endDate": { "type": "string" },
+        "routineServiceDate": { "type": "string" },
+        "missedRoutineCount": { "type": "integer" },
         "contractValue": { "type": "number" },
         "active": { "type": "boolean" },
+        "statusName": { "type": "string", "enum": ["AWAITING_CUSTOMER_ACCEPTANCE", "PENDING_ADMIN_APPROVAL", "APPROVED_ACTIVE", "RENEWAL_PENDING", "EXPIRED"] },
+        "termsAccepted": { "type": "boolean" },
+        "acceptedAt": { "type": "string" },
+        "createdByMemberId": { "type": "string" },
+        "renewalCount": { "type": "integer" },
+        "invoiceNo": { "type": "string" },
+        "paymentModeName": { "type": "string", "enum": ["CASH", "ONLINE_UPI", "QR_CODE", "ATM_CARD", "COD"] },
+        "feesPaid": { "type": "boolean" },
         "notes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -238,6 +251,37 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["bankName", "accountNumber", "accountHolderName", "ifscCode", "primary", "createdAt", "updatedAt"]
+    },
+    "StoreDirectory": {
+      "title": "StoreDirectory",
+      "description": "Public store code routing pointer linking customer devices to the store Master Admin UID.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "SharedStoreRegistration": {
+      "title": "SharedStoreRegistration",
+      "description": "Cross-device registration inbox allowing new customer/member profiles registered on any Android phone to sync into Master Admin's customer ledger.",
+      "type": "object",
+      "properties": {
+        "storeCode": { "type": "string" },
+        "storeOwnerUid": { "type": "string" },
+        "submittedByUid": { "type": "string" },
+        "profileId": { "type": "string" },
+        "name": { "type": "string" },
+        "mobile": { "type": "string" },
+        "address": { "type": "string" },
+        "roleName": { "type": "string", "enum": ["STAFF", "TECHNICIAN", "MECHANIC", "DRIVER", "CUSTOMER", "FARMER", "VENDOR"] },
+        "syncedByAdmin": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeCode", "storeOwnerUid", "submittedByUid", "profileId", "name", "mobile", "address", "roleName", "syncedByAdmin", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -284,6 +328,14 @@
     "/users/{userId}/bank_accounts/{bankId}": {
       "schema": { "$ref": "#/entities/BankAccount" },
       "description": "Multiple settlement bank accounts & UPI IDs managed in Admin Financial Vault."
+    },
+    "/store_directory/{storeCode}": {
+      "schema": { "$ref": "#/entities/StoreDirectory" },
+      "description": "Non-PII store routing code pointing to Master Admin Firebase UID."
+    },
+    "/shared_store_registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/SharedStoreRegistration" },
+      "description": "Cross-device customer/member registration sync queue scoped to storeOwnerUid and submittedByUid."
     }
   }
 }
