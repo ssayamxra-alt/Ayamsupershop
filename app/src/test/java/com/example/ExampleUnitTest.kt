@@ -31,6 +31,9 @@ import com.example.data.model.PrintPageSize
 import com.example.data.model.PrintPaperCategory
 import com.example.data.model.PrintSettings
 import com.example.data.model.RegistrationOutcome
+import com.example.data.model.RewardCartSelectionHelper
+import com.example.data.model.RewardItemEntity
+import com.example.data.model.RewardOptionEntity
 import com.example.data.model.ServiceBookingEntity
 import com.example.data.model.SharedStoreRegistrationEntity
 import com.example.data.model.SharedSyncResult
@@ -1102,6 +1105,59 @@ class ExampleUnitTest {
         )
         assertFalse(outcome.sharedSynced)
         assertEquals("Not linked", outcome.syncWarning)
+    }
+
+    @Test
+    fun `reward option and item models serialize cleanly and cart helper computes kg eligibility and reward note`() {
+        val option = RewardOptionEntity(
+            optionId = "RWD-OPT-1",
+            title = "Gold Offer",
+            minAmount = 500.0,
+            minKg = 5.0,
+            rewardBenefit = "Free 250g",
+            active = true
+        )
+        val optMap = option.toCreateMap()
+        assertFalse(optMap.containsKey("optionId"))
+        assertEquals("Gold Offer", optMap["title"])
+        assertEquals(500.0, optMap["minAmount"] as Double, 0.001)
+        assertEquals(5.0, optMap["minKg"] as Double, 0.001)
+        assertTrue(option.isEligible(cartAmount = 600.0, cartKg = 5.5))
+        assertFalse(option.isEligible(cartAmount = 600.0, cartKg = 2.0))
+        assertFalse(option.isEligible(cartAmount = 200.0, cartKg = 5.5))
+
+        val item = RewardItemEntity(
+            itemId = "RWD-ITM-1",
+            itemName = "Steel Glass",
+            note = "1 Pcs",
+            active = true
+        )
+        val itemMap = item.toCreateMap()
+        assertFalse(itemMap.containsKey("itemId"))
+        assertEquals("Steel Glass", itemMap["itemName"])
+        assertEquals("Steel Glass (1 Pcs)", item.displayLabel)
+
+        val cart = listOf(
+            CartLineItem("I1", "Wheat", "गेहूँ", MeasureUnit.KILOGRAMS.name, 2.5, 35.0),
+            CartLineItem("I2", "Sugar", "चीनी", MeasureUnit.GRAM.name, 500.0, 0.045)
+        )
+        assertEquals(3.0, RewardCartSelectionHelper.computeTotalKg(cart), 0.001)
+
+        val note = RewardCartSelectionHelper.buildRewardNote(option, item)
+        assertTrue(note.contains("Gold Offer"))
+        assertTrue(note.contains("Steel Glass"))
+        assertEquals("", RewardCartSelectionHelper.buildRewardNote(null, null))
+
+        val parsed = RewardCartSelectionHelper.parseCommaSeparated("₹500 Offer,  5kg Free , ₹500 offer,, Steel Spoon")
+        assertEquals(listOf("₹500 Offer", "5kg Free", "Steel Spoon"), parsed)
+
+        val parsedNote = RewardCartSelectionHelper.parseRewardNote("Urgent | Reward: ₹500 Offer | Reward Item: Steel Spoon")
+        assertTrue(parsedNote.hasAny)
+        assertEquals("₹500 Offer", parsedNote.rewardOption)
+        assertEquals("Steel Spoon", parsedNote.rewardItem)
+
+        val emptyParsedNote = RewardCartSelectionHelper.parseRewardNote("Regular retail bill")
+        assertFalse(emptyParsedNote.hasAny)
     }
 }
 

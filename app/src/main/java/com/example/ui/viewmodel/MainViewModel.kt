@@ -31,6 +31,8 @@ import com.example.data.model.MeasureUnit
 import com.example.data.model.OtpSessionState
 import com.example.data.model.PaymentMode
 import com.example.data.model.PrintSettings
+import com.example.data.model.RewardItemEntity
+import com.example.data.model.RewardOptionEntity
 import com.example.data.model.ServiceBookingEntity
 import com.example.data.model.SharedStoreRegistrationEntity
 import com.example.data.model.SharedSyncResult
@@ -189,6 +191,12 @@ class MainViewModel(
 
     val bankAccounts: StateFlow<List<BankAccountEntity>> =
         repo.observeBankAccounts(currentUserId).toSafeListStateFlow("bank_accounts")
+
+    val rewardOptions: StateFlow<List<RewardOptionEntity>> =
+        repo.observeRewardOptions(currentUserId).toSafeListStateFlow("reward_options")
+
+    val rewardItems: StateFlow<List<RewardItemEntity>> =
+        repo.observeRewardItems(currentUserId).toSafeListStateFlow("reward_items")
 
     val storeSyncCode: StateFlow<String> = prefs.storeSyncCodeFlow.stateIn(
         viewModelScope,
@@ -699,6 +707,16 @@ class MainViewModel(
     ) {
         viewModelScope.launch {
             val lang = language.value
+            if (role == UserRole.STAFF || role == UserRole.ADMIN) {
+                showMessage(
+                    S.t(
+                        lang,
+                        "Staff accounts can only be added by Master Admin",
+                        "स्टाफ खाता केवल मास्टर एडमिन द्वारा ही बनाया जा सकता है"
+                    )
+                )
+                return@launch
+            }
             val digits = mobile.filter { it.isDigit() }
             if (name.isBlank() || digits.length != 10 || address.isBlank()) {
                 showMessage(S.t(lang, "Fill Name, 10-digit Mobile & Address", "नाम, 10-अंकीय मोबाइल और पता भरें"))
@@ -761,6 +779,50 @@ class MainViewModel(
             _posParty.value = null
             _shopCart.value = emptyList()
             _farmerSellCart.value = emptyList()
+        }
+    }
+
+    fun deleteOwnAccount() {
+        viewModelScope.launch {
+            val lang = language.value
+            val user = _currentUser.value ?: return@launch
+            val allowedSelfDeleteRoles = listOf(
+                UserRole.CUSTOMER,
+                UserRole.FARMER,
+                UserRole.TECHNICIAN,
+                UserRole.MECHANIC,
+                UserRole.DRIVER
+            )
+            if (user.role !in allowedSelfDeleteRoles) {
+                showMessage(
+                    S.t(
+                        lang,
+                        "This account role cannot be self-deleted",
+                        "यह खाता भूमिका स्वयं नहीं हटाई जा सकती"
+                    )
+                )
+                return@launch
+            }
+            repo.deleteUser(user.uniqueId)
+                .onSuccess {
+                    prefs.setCurrentUserId(null)
+                    _currentUser.value = null
+                    _isVaultUnlocked.value = false
+                    _posCart.value = emptyList()
+                    _posParty.value = null
+                    _shopCart.value = emptyList()
+                    _farmerSellCart.value = emptyList()
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Account ${user.uniqueId} (${user.name}) deleted",
+                            "खाता ${user.uniqueId} (${user.name}) हटा दिया गया"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: S.t(lang, "Failed to delete account", "खाता हटाने में त्रुटि"))
+                }
         }
     }
 
@@ -1130,7 +1192,7 @@ class MainViewModel(
         _farmerSellCart.value = _farmerSellCart.value.filterIndexed { idx, _ -> idx != index }
     }
 
-    fun submitFarmerSellCart(takenFromHome: Boolean, paymentMode: PaymentMode) {
+    fun submitFarmerSellCart(takenFromHome: Boolean, paymentMode: PaymentMode, rewardNote: String = "") {
         viewModelScope.launch {
             val user = _currentUser.value ?: return@launch
             val items = _farmerSellCart.value
@@ -1138,11 +1200,12 @@ class MainViewModel(
             repo.submitFarmerSellListing(user, items, takenFromHome, paymentMode)
                 .onSuccess { listing ->
                     _farmerSellCart.value = emptyList()
+                    val rewardSuffix = if (rewardNote.isNotBlank()) " • $rewardNote" else ""
                     showMessage(
                         S.t(
                             language.value,
-                            "Produce listing ${listing.listingId} sent to Master Admin!",
-                            "उपज बिक्री लिस्टिंग ${listing.listingId} मास्टर एडमिन को भेजी गई!"
+                            "Produce listing ${listing.listingId} sent to Master Admin!$rewardSuffix",
+                            "उपज बिक्री लिस्टिंग ${listing.listingId} मास्टर एडमिन को भेजी गई!$rewardSuffix"
                         )
                     )
                 }
@@ -1170,6 +1233,24 @@ class MainViewModel(
                 }
                 .onFailure { err ->
                     showMessage(err.localizedMessage ?: "Failed to buy produce")
+                }
+        }
+    }
+
+    fun assignFarmerListingPickup(listing: FarmerSellListingEntity, member: UserEntity) {
+        viewModelScope.launch {
+            repo.assignFarmerListingPickup(listing, member)
+                .onSuccess {
+                    showMessage(
+                        S.t(
+                            language.value,
+                            "Pickup ${listing.listingId} assigned to ${member.name} (${S.role(language.value, member.role)})",
+                            "पिकअप ${listing.listingId} ${member.name} (${S.role(language.value, member.role)}) को असाइन किया गया"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: "Failed to assign pickup staff")
                 }
         }
     }
@@ -1491,12 +1572,17 @@ class MainViewModel(
         _shopCart.value = _shopCart.value.filterIndexed { idx, _ -> idx != index }
     }
 
-    fun checkoutShopCart(address: String, paymentMode: PaymentMode, isHomeDelivery: Boolean) {
+    fun checkoutShopCart(
+        address: String,
+        paymentMode: PaymentMode,
+        isHomeDelivery: Boolean,
+        rewardNote: String = ""
+    ) {
         viewModelScope.launch {
             val customer = _currentUser.value ?: return@launch
             val items = _shopCart.value
             if (items.isEmpty()) return@launch
-            repo.placeHomeDeliveryOrder(customer, address, items, paymentMode, isHomeDelivery)
+            repo.placeHomeDeliveryOrder(customer, address, items, paymentMode, isHomeDelivery, rewardNote)
                 .onSuccess { (order, tx) ->
                     _shopCart.value = emptyList()
                     _activeInvoiceFromBilling.value = true
@@ -1521,13 +1607,14 @@ class MainViewModel(
         address: String,
         paymentMode: PaymentMode,
         isHomeDelivery: Boolean,
-        action: PostBillActionType
+        action: PostBillActionType,
+        rewardNote: String = ""
     ) {
         viewModelScope.launch {
             val customer = _currentUser.value ?: return@launch
             val items = _shopCart.value
             if (items.isEmpty()) return@launch
-            repo.placeHomeDeliveryOrder(customer, address, items, paymentMode, isHomeDelivery)
+            repo.placeHomeDeliveryOrder(customer, address, items, paymentMode, isHomeDelivery, rewardNote)
                 .onSuccess { (order, tx) ->
                     _shopCart.value = emptyList()
                     closeInvoiceModal()
@@ -1904,6 +1991,116 @@ class MainViewModel(
                 }
                 .onFailure { err ->
                     showMessage(err.localizedMessage ?: "Failed to switch primary bank")
+                }
+        }
+    }
+
+    // ==================== CRM REWARD OPTIONS & ITEMS ====================
+
+    fun saveRewardOption(option: RewardOptionEntity, isNew: Boolean) {
+        viewModelScope.launch {
+            val lang = language.value
+            if (option.title.isBlank()) {
+                showMessage(S.t(lang, "Enter Reward Option name/title", "रिवॉर्ड ऑप्शन का नाम लिखें"))
+                return@launch
+            }
+            repo.saveRewardOption(option, isNew)
+                .onSuccess {
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Reward option saved & synced to all carts!",
+                            "रिवॉर्ड ऑप्शन सेव हुआ और सभी कार्ट में अपडेट हो गया!"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: S.t(lang, "Failed to save reward option", "रिवॉर्ड ऑप्शन सेव नहीं हो सका"))
+                }
+        }
+    }
+
+    fun deleteRewardOption(optionId: String) {
+        viewModelScope.launch {
+            repo.deleteRewardOption(optionId)
+                .onSuccess {
+                    showMessage(S.t(language.value, "Reward option deleted", "रिवॉर्ड ऑप्शन हटा दिया गया"))
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: "Failed to delete reward option")
+                }
+        }
+    }
+
+    fun saveRewardItem(item: RewardItemEntity, isNew: Boolean) {
+        viewModelScope.launch {
+            val lang = language.value
+            if (item.itemName.isBlank()) {
+                showMessage(S.t(lang, "Enter Reward Item name", "रिवॉर्ड आइटम का नाम लिखें"))
+                return@launch
+            }
+            repo.saveRewardItem(item, isNew)
+                .onSuccess {
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Reward item saved & synced to all carts!",
+                            "रिवॉर्ड आइटम सेव हुआ और सभी कार्ट में अपडेट हो गया!"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: S.t(lang, "Failed to save reward item", "रिवॉर्ड आइटम सेव नहीं हो सका"))
+                }
+        }
+    }
+
+    fun deleteRewardItem(itemId: String) {
+        viewModelScope.launch {
+            repo.deleteRewardItem(itemId)
+                .onSuccess {
+                    showMessage(S.t(language.value, "Reward item deleted", "रिवॉर्ड आइटम हटा दिया गया"))
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: "Failed to delete reward item")
+                }
+        }
+    }
+
+    fun saveRewardOptionsCsv(rawCsv: String) {
+        viewModelScope.launch {
+            val lang = language.value
+            repo.replaceRewardOptionsFromCsv(rawCsv)
+                .onSuccess { count ->
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Saved $count reward option(s) — updated live in Staff cart!",
+                            "$count रिवॉर्ड ऑप्शन सेव हुए — स्टाफ कार्ट में तुरंत अपडेट हो गए!"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: S.t(lang, "Failed to save reward options", "रिवॉर्ड ऑप्शन सेव नहीं हो सके"))
+                }
+        }
+    }
+
+    fun saveRewardItemsCsv(rawCsv: String) {
+        viewModelScope.launch {
+            val lang = language.value
+            repo.replaceRewardItemsFromCsv(rawCsv)
+                .onSuccess { count ->
+                    showMessage(
+                        S.t(
+                            lang,
+                            "Saved $count reward item(s) — updated live in Staff cart!",
+                            "$count रिवॉर्ड आइटम सेव हुए — स्टाफ कार्ट में तुरंत अपडेट हो गए!"
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    showMessage(err.localizedMessage ?: S.t(lang, "Failed to save reward items", "रिवॉर्ड आइटम सेव नहीं हो सके"))
                 }
         }
     }

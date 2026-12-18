@@ -84,10 +84,14 @@ import com.example.data.model.HardwareType
 import com.example.data.model.PaymentMode
 import com.example.data.model.PrintPageSize
 import com.example.data.model.PrintSettings
+import com.example.data.model.RewardItemEntity
+import com.example.data.model.RewardOptionEntity
 import com.example.data.model.TransactionEntity
 import com.example.data.model.UserEntity
 import com.example.data.model.UserRole
 import com.example.data.model.VaultLedgerEntryEntity
+import com.example.ui.components.AdminCrmRewardItemsTab
+import com.example.ui.components.AdminCrmRewardOptionsTab
 import com.example.ui.components.AmcSectionHeaderAndList
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.EmptyStateCard
@@ -116,6 +120,10 @@ fun AdminBusinessSuiteScreen(
     bankAccounts: List<BankAccountEntity>,
     isVaultUnlocked: Boolean,
     vaultLedger: List<VaultLedgerEntryEntity>,
+    rewardOptions: List<RewardOptionEntity> = emptyList(),
+    rewardItems: List<RewardItemEntity> = emptyList(),
+    onSaveRewardOptionsCsv: (String) -> Unit = {},
+    onSaveRewardItemsCsv: (String) -> Unit = {},
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit,
     onApproveAmc: (AmcContractEntity) -> Unit,
     onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
@@ -182,7 +190,14 @@ fun AdminBusinessSuiteScreen(
                 onShareAmcPdf = onShareAmcPdf,
                 onDelete = onDeleteAmc
             )
-            1 -> WhatsAppCrmTab(lang, users)
+            1 -> AdminCrmHubTab(
+                lang = lang,
+                users = users,
+                rewardOptions = rewardOptions,
+                rewardItems = rewardItems,
+                onSaveRewardOptionsCsv = onSaveRewardOptionsCsv,
+                onSaveRewardItemsCsv = onSaveRewardItemsCsv
+            )
             2 -> HardwareManagerTab(
                 lang = lang,
                 devices = hardwareDevices,
@@ -253,6 +268,59 @@ private fun AmcManagerTab(
                 onShareAmcPdf = onShareAmcPdf,
                 onDeleteAmc = onDelete,
                 testTagPrefix = "admin_amc"
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminCrmHubTab(
+    lang: AppLang,
+    users: List<UserEntity>,
+    rewardOptions: List<RewardOptionEntity>,
+    rewardItems: List<RewardItemEntity>,
+    onSaveRewardOptionsCsv: (String) -> Unit,
+    onSaveRewardItemsCsv: (String) -> Unit
+) {
+    var crmSubTab by remember { mutableIntStateOf(0) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            SegmentedButton(
+                selected = crmSubTab == 0,
+                onClick = { crmSubTab = 0 },
+                shape = SegmentedButtonDefaults.itemShape(0, 3),
+                modifier = Modifier.testTag("crm_subtab_broadcast")
+            ) { Text(S.t(lang, "Broadcast", "प्रचार"), maxLines = 1) }
+            SegmentedButton(
+                selected = crmSubTab == 1,
+                onClick = { crmSubTab = 1 },
+                shape = SegmentedButtonDefaults.itemShape(1, 3),
+                modifier = Modifier.testTag("crm_subtab_reward_options")
+            ) { Text(S.t(lang, "Reward Option", "रिवॉर्ड ऑप्शन"), maxLines = 1) }
+            SegmentedButton(
+                selected = crmSubTab == 2,
+                onClick = { crmSubTab = 2 },
+                shape = SegmentedButtonDefaults.itemShape(2, 3),
+                modifier = Modifier.testTag("crm_subtab_reward_items")
+            ) { Text(S.t(lang, "Reward Items", "रिवॉर्ड आइटम्स"), maxLines = 1) }
+        }
+
+        when (crmSubTab) {
+            0 -> WhatsAppCrmTab(lang = lang, users = users)
+            1 -> AdminCrmRewardOptionsTab(
+                lang = lang,
+                rewardOptions = rewardOptions,
+                onSaveCsv = onSaveRewardOptionsCsv
+            )
+            2 -> AdminCrmRewardItemsTab(
+                lang = lang,
+                rewardItems = rewardItems,
+                onSaveCsv = onSaveRewardItemsCsv
             )
         }
     }

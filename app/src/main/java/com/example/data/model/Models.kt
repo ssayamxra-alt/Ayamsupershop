@@ -1495,6 +1495,25 @@ object AmcContractHelper {
         return endMillis < todayMillis
     }
 
+    fun daysUntilEnd(
+        contract: AmcContractEntity,
+        todayIso: String = ColdStorageDateHelper.todayIsoDate()
+    ): Int? {
+        val endMillis = ColdStorageDateHelper.isoToUtcMillis(contract.endDate) ?: return null
+        val todayMillis = ColdStorageDateHelper.isoToUtcMillis(todayIso) ?: return null
+        val diffMs = endMillis - todayMillis
+        return (diffMs / 86_400_000L).toInt()
+    }
+
+    fun isExpiringSoon(
+        contract: AmcContractEntity,
+        todayIso: String = ColdStorageDateHelper.todayIsoDate(),
+        withinDays: Int = 15
+    ): Boolean {
+        val remaining = daysUntilEnd(contract, todayIso) ?: return false
+        return remaining in 0..withinDays
+    }
+
     fun effectiveStatus(
         contract: AmcContractEntity,
         todayIso: String = ColdStorageDateHelper.todayIsoDate()
@@ -1554,6 +1573,159 @@ object AmcContractHelper {
             feesPaid = false,
             renewalCount = contract.renewalCount + 1
         )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RewardOptionEntity(
+    @DocumentId val optionId: String = "",
+    val title: String = "",
+    val minAmount: Double = 0.0,
+    val minKg: Double = 0.0,
+    val rewardBenefit: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val createdAtMillis: Long
+        get() = (createdAt ?: updatedAt)?.toDate()?.time ?: 0L
+
+    @get:Exclude
+    val criteriaSummary: String
+        get() = buildList {
+            if (minAmount > 0.0) {
+                val amtStr = if (minAmount % 1.0 == 0.0) "₹${minAmount.toInt()}" else "₹${"%.2f".format(minAmount)}"
+                add(amtStr)
+            }
+            if (minKg > 0.0) {
+                val kgStr = if (minKg % 1.0 == 0.0) "${minKg.toInt()} kg" else "${"%.2f".format(minKg)} kg"
+                add(kgStr)
+            }
+        }.joinToString(" / ")
+
+    @get:Exclude
+    val displayLabel: String
+        get() = buildList {
+            if (title.isNotBlank()) add(title.trim())
+            if (criteriaSummary.isNotBlank()) add("($criteriaSummary)")
+            if (rewardBenefit.isNotBlank()) add("→ ${rewardBenefit.trim()}")
+        }.joinToString(" ")
+
+    fun isEligible(cartAmount: Double, cartKg: Double): Boolean {
+        if (!active) return false
+        val amountOk = minAmount <= 0.0 || cartAmount >= minAmount
+        val kgOk = minKg <= 0.0 || cartKg >= minKg
+        return amountOk && kgOk
+    }
+
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "title" to title.trim().ifBlank { "Reward Offer" }.take(160),
+        "minAmount" to minAmount.coerceAtLeast(0.0),
+        "minKg" to minKg.coerceAtLeast(0.0),
+        "rewardBenefit" to rewardBenefit.trim().take(200),
+        "active" to active,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun toUpdateMap(): Map<String, Any> = mapOf(
+        "title" to title.trim().ifBlank { "Reward Offer" }.take(160),
+        "minAmount" to minAmount.coerceAtLeast(0.0),
+        "minKg" to minKg.coerceAtLeast(0.0),
+        "rewardBenefit" to rewardBenefit.trim().take(200),
+        "active" to active,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RewardItemEntity(
+    @DocumentId val itemId: String = "",
+    val itemName: String = "",
+    val note: String = "",
+    val active: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    @get:Exclude
+    val createdAtMillis: Long
+        get() = (createdAt ?: updatedAt)?.toDate()?.time ?: 0L
+
+    @get:Exclude
+    val displayLabel: String
+        get() = if (note.isNotBlank()) "${itemName.trim()} (${note.trim()})" else itemName.trim()
+
+    fun toCreateMap(): Map<String, Any> = mapOf(
+        "itemName" to itemName.trim().ifBlank { "Reward Item" }.take(160),
+        "note" to note.trim().take(200),
+        "active" to active,
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun toUpdateMap(): Map<String, Any> = mapOf(
+        "itemName" to itemName.trim().ifBlank { "Reward Item" }.take(160),
+        "note" to note.trim().take(200),
+        "active" to active,
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+}
+
+object RewardCartSelectionHelper {
+    fun computeTotalKg(items: List<CartLineItem>): Double = items.sumOf { line ->
+        when (line.unit) {
+            MeasureUnit.GRAM -> line.quantity / 1000.0
+            MeasureUnit.KILOGRAMS -> line.quantity
+            MeasureUnit.QUINTAL -> line.quantity * 100.0
+            else -> 0.0
+        }
+    }
+
+    fun buildRewardNote(
+        option: RewardOptionEntity?,
+        item: RewardItemEntity?
+    ): String = buildList {
+        if (option != null) add("Reward: ${option.displayLabel}")
+        if (item != null) add("Reward Item: ${item.displayLabel}")
+    }.joinToString(" | ").take(240)
+
+    data class ParsedRewardNote(
+        val rewardOption: String = "",
+        val rewardItem: String = ""
+    ) {
+        val hasAny: Boolean get() = rewardOption.isNotBlank() || rewardItem.isNotBlank()
+    }
+
+    fun parseRewardNote(notes: String): ParsedRewardNote {
+        var opt = ""
+        var item = ""
+        notes.split("|")
+            .map { it.trim() }
+            .forEach { part ->
+                when {
+                    part.startsWith("Reward Item:", ignoreCase = true) ->
+                        item = part.substringAfter(":").trim()
+                    part.startsWith("Reward:", ignoreCase = true) ->
+                        opt = part.substringAfter(":").trim()
+                }
+            }
+        return ParsedRewardNote(rewardOption = opt, rewardItem = item)
+    }
+
+    fun parseCommaSeparated(raw: String): List<String> {
+        val seen = LinkedHashSet<String>()
+        raw.split(",", "，", "\n")
+            .map { it.trim().take(160) }
+            .filter { it.isNotEmpty() }
+            .forEach { entry ->
+                if (seen.none { it.equals(entry, ignoreCase = true) }) {
+                    seen.add(entry)
+                }
+            }
+        return seen.toList()
     }
 }
 

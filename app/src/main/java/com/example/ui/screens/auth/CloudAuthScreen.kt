@@ -446,7 +446,7 @@ fun CloudAuthScreen(
         try {
             lifecycleOwner.lifecycle.whenResumed {
                 withFrameNanos { }
-                delay(150L)
+                delay(350L)
             }
             val cm = runCatching { CredentialManager.create(context) }.getOrNull()
             attemptAutoSignIn(

@@ -740,6 +740,9 @@ fun InvoiceDetailModal(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
+                        val parsedReward = remember(tx.notes) {
+                            com.example.data.model.RewardCartSelectionHelper.parseRewardNote(tx.notes)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -751,6 +754,38 @@ fun InvoiceDetailModal(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             StatusBadge(S.txType(lang, tx.type), BadgeTone.INFO)
+                        }
+                        if (parsedReward.hasAny) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("invoice_reward_summary_box")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (parsedReward.rewardOption.isNotBlank()) {
+                                        Text(
+                                            text = "${S.t(lang, "Reward Option", "रिवॉर्ड ऑप्शन")}: ${parsedReward.rewardOption}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (parsedReward.rewardItem.isNotBlank()) {
+                                        Text(
+                                            text = "${S.t(lang, "Reward Items", "रिवॉर्ड आइटम्स")}: ${parsedReward.rewardItem}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -886,6 +921,40 @@ fun InvoiceDetailModal(
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("invoice_hindi_footer")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = com.example.util.PdfPrintShareHelper.INVOICE_FOOTER_HI_LINE_1,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                        )
+                        Text(
+                            text = com.example.util.PdfPrintShareHelper.INVOICE_FOOTER_HI_LINE_2,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 }
 
                     HorizontalDivider()
@@ -2962,6 +3031,122 @@ fun CombinedInventoryLookupSuggestions(
     }
 }
 
+@Composable
+fun DeleteOwnAccountSectionCard(
+    lang: AppLang,
+    currentUser: UserEntity,
+    onConfirmDeleteAccount: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showConfirm by remember(currentUser.uniqueId) { mutableStateOf(false) }
 
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("delete_own_account_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = S.t(
+                    lang,
+                    "Account Management • ${currentUser.uniqueId}",
+                    "खाता प्रबंधन • ${currentUser.uniqueId}"
+                ),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error
+            )
+            Text(
+                text = S.t(
+                    lang,
+                    "Remove your ${S.role(lang, currentUser.role)} profile permanently from this portal.",
+                    "अपना ${S.role(lang, currentUser.role)} प्रोफ़ाइल इस पोर्टल से स्थायी रूप से हटाएँ।"
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = { showConfirm = true },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("delete_own_account_btn")
+            ) {
+                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = S.t(lang, "Delete Account", "खाता हटाएँ"),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
 
-
+    if (showConfirm) {
+        AlertDialog(
+            onDismissRequest = { showConfirm = false },
+            modifier = Modifier.testTag("confirm_delete_own_account_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = S.t(lang, "Delete Account?", "क्या खाता हटाएँ?"),
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = S.t(
+                        lang,
+                        "This will permanently delete your ${S.role(lang, currentUser.role)} account (${currentUser.name} • ${currentUser.uniqueId}) and sign you out immediately.",
+                        "इससे आपका ${S.role(lang, currentUser.role)} खाता (${currentUser.name} • ${currentUser.uniqueId}) स्थायी रूप से हट जाएगा और आप तुरंत लॉगआउट हो जाएँगे।"
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirm = false
+                        onConfirmDeleteAccount()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_own_account_btn")
+                ) {
+                    Text(S.t(lang, "Yes, Delete", "हाँ, हटाएँ"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showConfirm = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_delete_own_account_btn")
+                ) {
+                    Text(S.t(lang, "Cancel", "रद्द करें"))
+                }
+            }
+        )
+    }
+}

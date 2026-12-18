@@ -103,6 +103,9 @@ import com.example.data.model.ItemCategory
 import com.example.data.model.MeasureUnit
 import com.example.data.model.PaymentMode
 import com.example.data.model.ProduceStatus
+import com.example.data.model.RewardCartSelectionHelper
+import com.example.data.model.RewardItemEntity
+import com.example.data.model.RewardOptionEntity
 import com.example.data.model.ServiceBookingEntity
 import com.example.data.model.TimeSlot
 import com.example.data.model.TransactionEntity
@@ -119,6 +122,7 @@ import com.example.ui.components.AyamTopAppBar
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CalendarDatePickerField
+import com.example.ui.components.CartRewardDropdownsAndTotalRow
 import com.example.ui.components.CategoryFilterSearchableDropdown
 import com.example.ui.components.ColdStorageBookingModuleCard
 import com.example.ui.components.CombinedInventoryLookupSuggestions
@@ -180,13 +184,16 @@ fun StaffPortalScreen(
     onUpdateBooking: (ServiceBookingEntity) -> Unit,
     onCompleteServiceJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit,
     onApproveFarmerListing: (FarmerSellListingEntity) -> Unit,
+    onAssignFarmerPickup: (FarmerSellListingEntity, UserEntity) -> Unit = { _, _ -> },
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
     onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
     onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
     onShareAmcPdf: (AmcContractEntity) -> Unit = {},
     onDeleteAmc: (String) -> Unit = {},
-    onViewInvoice: (TransactionEntity) -> Unit
+    onViewInvoice: (TransactionEntity) -> Unit,
+    rewardOptions: List<RewardOptionEntity> = emptyList(),
+    rewardItems: List<RewardItemEntity> = emptyList()
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -330,11 +337,14 @@ fun StaffPortalScreen(
                         onUpdatePosLine = onUpdatePosLine,
                         onRemovePosLine = onRemovePosLine,
                         onCheckoutPos = onCheckoutPos,
-                        onDirectPosInvoiceAction = onDirectPosInvoiceAction
+                        onDirectPosInvoiceAction = onDirectPosInvoiceAction,
+                        rewardOptions = rewardOptions,
+                        rewardItems = rewardItems
                     )
                     1 -> StaffAssignedTasksTab(
                         lang = lang,
                         currentUser = currentUser,
+                        users = users,
                         inventory = inventory,
                         deliveries = deliveries,
                         bookings = bookings,
@@ -343,7 +353,8 @@ fun StaffPortalScreen(
                         onCompleteDeliveryPayment = onCompleteDeliveryPayment,
                         onUpdateBooking = onUpdateBooking,
                         onCompleteServiceJobPayment = onCompleteServiceJobPayment,
-                        onApproveFarmerListing = onApproveFarmerListing
+                        onApproveFarmerListing = onApproveFarmerListing,
+                        onAssignFarmerPickup = onAssignFarmerPickup
                     )
                     2 -> WalkInBookingSection(
                         lang = lang,
@@ -399,7 +410,9 @@ private fun StaffPosBillingTab(
     onUpdatePosLine: (Int, CartLineItem) -> Unit,
     onRemovePosLine: (Int) -> Unit,
     onCheckoutPos: (PaymentMode, String, () -> Unit) -> Unit,
-    onDirectPosInvoiceAction: (PaymentMode, String, PostBillActionType, () -> Unit) -> Unit
+    onDirectPosInvoiceAction: (PaymentMode, String, PostBillActionType, () -> Unit) -> Unit,
+    rewardOptions: List<RewardOptionEntity> = emptyList(),
+    rewardItems: List<RewardItemEntity> = emptyList()
 ) {
     var partySearch by remember { mutableStateOf("") }
     var walkInName by remember { mutableStateOf("") }
@@ -422,11 +435,30 @@ private fun StaffPosBillingTab(
     var selectedPayment by remember { mutableStateOf(PaymentMode.CASH) }
     var showQrModal by remember { mutableStateOf(false) }
     var billNotes by remember { mutableStateOf("") }
+    var selectedRewardOptionId by remember { mutableStateOf<String?>(null) }
+    var selectedRewardItemId by remember { mutableStateOf<String?>(null) }
     var customGstRateInput by remember(posGstRatePercent) {
         mutableStateOf(
             if (posGstRatePercent % 1.0 == 0.0) posGstRatePercent.toInt().toString()
             else "%.2f".format(posGstRatePercent)
         )
+    }
+
+    val selectedRewardOption = remember(rewardOptions, selectedRewardOptionId) {
+        rewardOptions.firstOrNull { it.optionId == selectedRewardOptionId && it.active }
+    }
+    val selectedRewardItem = remember(rewardItems, selectedRewardItemId) {
+        rewardItems.firstOrNull { it.itemId == selectedRewardItemId && it.active }
+    }
+    LaunchedEffect(rewardOptions) {
+        if (selectedRewardOptionId != null && rewardOptions.none { it.optionId == selectedRewardOptionId && it.active }) {
+            selectedRewardOptionId = null
+        }
+    }
+    LaunchedEffect(rewardItems) {
+        if (selectedRewardItemId != null && rewardItems.none { it.itemId == selectedRewardItemId && it.active }) {
+            selectedRewardItemId = null
+        }
     }
 
     val partyDigits = partySearch.filter { it.isDigit() }
@@ -453,6 +485,7 @@ private fun StaffPosBillingTab(
     }
 
     val cartSubtotal = posCart.sumOf { it.lineTotal }
+    val cartKg = remember(posCart) { RewardCartSelectionHelper.computeTotalKg(posCart) }
     val gstBreakdown = remember(cartSubtotal, posGstEnabled, posGstRatePercent) {
         com.example.data.model.GstBillingCalculator.calculate(
             subtotal = cartSubtotal,
@@ -461,6 +494,10 @@ private fun StaffPosBillingTab(
         )
     }
     val payableTotal = gstBreakdown.grandTotal
+    val combinedNotesWithReward = remember(billNotes, selectedRewardOption, selectedRewardItem) {
+        val rewardNote = RewardCartSelectionHelper.buildRewardNote(selectedRewardOption, selectedRewardItem)
+        listOf(billNotes.trim(), rewardNote).filter { it.isNotEmpty() }.joinToString(" | ").take(450)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1513,16 +1550,19 @@ private fun StaffPosBillingTab(
                             }
                         }
 
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(S.t(lang, "Payable Total", "कुल देय राशि"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                S.formatCurrency(payableTotal),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontFamily = AyamMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        CartRewardDropdownsAndTotalRow(
+                            lang = lang,
+                            totalLabel = S.t(lang, "Payable Total", "कुल देय राशि"),
+                            totalAmount = payableTotal,
+                            totalKg = cartKg,
+                            rewardOptions = rewardOptions,
+                            rewardItems = rewardItems,
+                            selectedOption = selectedRewardOption,
+                            selectedItem = selectedRewardItem,
+                            onSelectOption = { selectedRewardOptionId = it?.optionId },
+                            onSelectItem = { selectedRewardItemId = it?.itemId },
+                            testTagPrefix = "staff_pos"
+                        )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(PaymentMode.CASH, PaymentMode.ONLINE_UPI, PaymentMode.QR_CODE, PaymentMode.ATM_CARD).forEach { pm ->
                                 FilterChip(
@@ -1544,9 +1584,11 @@ private fun StaffPosBillingTab(
                                 if (selectedPayment == PaymentMode.QR_CODE) {
                                     showQrModal = true
                                 } else {
-                                    onCheckoutPos(selectedPayment, billNotes) {
+                                    onCheckoutPos(selectedPayment, combinedNotesWithReward) {
                                         partySearch = ""
                                         billNotes = ""
+                                        selectedRewardOptionId = null
+                                        selectedRewardItemId = null
                                     }
                                 }
                             },
@@ -1581,9 +1623,11 @@ private fun StaffPosBillingTab(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    onDirectPosInvoiceAction(selectedPayment, billNotes, PostBillActionType.PRINT_BILL) {
+                                    onDirectPosInvoiceAction(selectedPayment, combinedNotesWithReward, PostBillActionType.PRINT_BILL) {
                                         partySearch = ""
                                         billNotes = ""
+                                        selectedRewardOptionId = null
+                                        selectedRewardItemId = null
                                     }
                                 },
                                 modifier = Modifier
@@ -1597,9 +1641,11 @@ private fun StaffPosBillingTab(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    onDirectPosInvoiceAction(selectedPayment, billNotes, PostBillActionType.SAVE_PDF) {
+                                    onDirectPosInvoiceAction(selectedPayment, combinedNotesWithReward, PostBillActionType.SAVE_PDF) {
                                         partySearch = ""
                                         billNotes = ""
+                                        selectedRewardOptionId = null
+                                        selectedRewardItemId = null
                                     }
                                 },
                                 modifier = Modifier
@@ -1613,9 +1659,11 @@ private fun StaffPosBillingTab(
                             }
                             Button(
                                 onClick = {
-                                    onDirectPosInvoiceAction(selectedPayment, billNotes, PostBillActionType.SEND_WHATSAPP) {
+                                    onDirectPosInvoiceAction(selectedPayment, combinedNotesWithReward, PostBillActionType.SEND_WHATSAPP) {
                                         partySearch = ""
                                         billNotes = ""
+                                        selectedRewardOptionId = null
+                                        selectedRewardItemId = null
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
@@ -1655,19 +1703,23 @@ private fun StaffPosBillingTab(
             onDismiss = { showQrModal = false },
             onConfirmPaid = {
                 showQrModal = false
-                onCheckoutPos(PaymentMode.QR_CODE, billNotes) {
+                onCheckoutPos(PaymentMode.QR_CODE, combinedNotesWithReward) {
                     partySearch = ""
                     billNotes = ""
+                    selectedRewardOptionId = null
+                    selectedRewardItemId = null
                 }
             }
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StaffAssignedTasksTab(
     lang: AppLang,
     currentUser: UserEntity,
+    users: List<UserEntity>,
     inventory: List<InventoryItemEntity>,
     deliveries: List<HomeDeliveryEntity>,
     bookings: List<ServiceBookingEntity>,
@@ -1676,8 +1728,13 @@ private fun StaffAssignedTasksTab(
     onCompleteDeliveryPayment: (HomeDeliveryEntity, PaymentMode) -> Unit,
     onUpdateBooking: (ServiceBookingEntity) -> Unit,
     onCompleteServiceJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit,
-    onApproveFarmerListing: (FarmerSellListingEntity) -> Unit
+    onApproveFarmerListing: (FarmerSellListingEntity) -> Unit,
+    onAssignFarmerPickup: (FarmerSellListingEntity, UserEntity) -> Unit
 ) {
+    val assignableMembers = remember(users) {
+        users.filter { it.role in listOf(UserRole.STAFF, UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER) }
+    }
+    var assignPickupTarget by remember { mutableStateOf<FarmerSellListingEntity?>(null) }
     val myDeliveries = deliveries.filter {
         it.assignedStaffId == currentUser.uniqueId &&
             it.status != DeliveryStatus.DELIVERED &&
@@ -1690,7 +1747,9 @@ private fun StaffAssignedTasksTab(
             it.status != BookingStatus.CANCELLED &&
             it.status != BookingStatus.DENIED
     }
-    val pickups = farmerListings.filter { it.takenFromHome && it.status != ProduceStatus.BUY_COMPLETED }
+    val pickups = farmerListings.filter {
+        it.takenFromHome && it.invoiceNo.isBlank() && it.status != ProduceStatus.BUY_COMPLETED
+    }
     val assignedTotal = myDeliveries.size + myBookings.size
 
     LazyColumn(
@@ -1748,16 +1807,73 @@ private fun StaffAssignedTasksTab(
         }
 
         items(pickups, key = { it.listingId }) { listing ->
-            Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f))) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("staff_pickup_card_${listing.listingId}")
+            ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${listing.listingId} • ${listing.farmerName} (${listing.farmerMobile})", fontWeight = FontWeight.Bold)
+                    if (listing.farmerAddress.isNotBlank()) {
+                        Text(
+                            text = listing.farmerAddress,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text("${S.t(lang, "Home Pickup", "घर से पिकअप")} • ${S.formatCurrency(listing.totalAmount)}", fontFamily = AyamMonoFontFamily)
-                    Button(onClick = { onApproveFarmerListing(listing) }) {
-                        Text(S.t(lang, "Complete Pickup & Pay", "पिकअप और भुगतान पूर्ण करें"))
+                    Text(
+                        text = if (listing.assignedStaffName.isNotBlank()) {
+                            S.t(lang, "Assigned Staff: ${listing.assignedStaffName} (${listing.assignedStaffId})", "असाइन स्टाफ: ${listing.assignedStaffName} (${listing.assignedStaffId})")
+                        } else {
+                            S.t(lang, "Assigned Staff: Pending", "असाइन स्टाफ: लंबित")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (listing.assignedStaffName.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { assignPickupTarget = listing },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("staff_assign_pickup_${listing.listingId}")
+                        ) {
+                            Text(
+                                if (listing.assignedStaffId.isBlank())
+                                    S.t(lang, "Assign Pickup Staff", "पिकअप स्टाफ असाइन करें")
+                                else
+                                    S.t(lang, "Reassign Staff", "स्टाफ बदलें")
+                            )
+                        }
+                        Button(
+                            onClick = { onApproveFarmerListing(listing) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(S.t(lang, "Complete Pickup & Pay", "पिकअप और भुगतान पूर्ण करें"))
+                        }
                     }
                 }
             }
         }
+    }
+
+    assignPickupTarget?.let { listing ->
+        com.example.ui.screens.admin.MemberPickerDialog(
+            lang = lang,
+            title = S.t(lang, "Assign Staff for Home Pickup", "घर से पिकअप हेतु स्टाफ असाइन करें"),
+            members = assignableMembers,
+            onDismiss = { assignPickupTarget = null },
+            onSelect = { member ->
+                onAssignFarmerPickup(listing, member)
+                assignPickupTarget = null
+            }
+        )
     }
 }
 

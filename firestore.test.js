@@ -932,3 +932,135 @@ test("Cross-device store directory & shared registrations: supports multi-device
   await assertFails(intruderDb.collection("shared_store_registrations").doc(regDocId).get());
   await assertFails(intruderDb.collection("shared_store_registrations").doc(regDocId).delete());
 });
+
+test("CRM Rewards: reward_options and reward_items CRUD, validation rejections, and cross-user isolation", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const intruderDb = testEnv.authenticatedContext(OTHER_UID).firestore();
+  const created = pastTime(10000);
+  const updated = pastTime(2000);
+
+  const optsCol = ownerDb.collection("users").doc(OWNER_UID).collection("reward_options");
+  const itemsCol = ownerDb.collection("users").doc(OWNER_UID).collection("reward_items");
+
+  // Create valid reward option
+  await assertSucceeds(
+    optsCol.doc("RWD-OPT-1").set({
+      title: "Silver Slab",
+      minAmount: 500,
+      minKg: 5,
+      rewardBenefit: "Free 100g Sugar",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Update reward option
+  await assertSucceeds(
+    optsCol.doc("RWD-OPT-1").update({
+      title: "Silver Plus",
+      minAmount: 600,
+      minKg: 6,
+      rewardBenefit: "Free 200g Sugar",
+      active: false,
+      updatedAt: updated,
+    })
+  );
+
+  // List reward options
+  await assertSucceeds(optsCol.get());
+
+  // Reject invalid reward option (empty title, negative minAmount, extra field)
+  await assertFails(
+    optsCol.doc("RWD-OPT-BAD1").set({
+      title: "",
+      minAmount: 100,
+      minKg: 0,
+      rewardBenefit: "None",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    optsCol.doc("RWD-OPT-BAD2").set({
+      title: "Negative",
+      minAmount: -50,
+      minKg: 0,
+      rewardBenefit: "",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    optsCol.doc("RWD-OPT-BAD3").set({
+      optionId: "RWD-OPT-BAD3",
+      title: "Extra ID",
+      minAmount: 100,
+      minKg: 1,
+      rewardBenefit: "",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Create valid reward item
+  await assertSucceeds(
+    itemsCol.doc("RWD-ITM-1").set({
+      itemName: "Steel Spoon Set",
+      note: "1 Set",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Update & list reward items
+  await assertSucceeds(
+    itemsCol.doc("RWD-ITM-1").update({
+      itemName: "Steel Spoon Set (6 pcs)",
+      note: "Free gift",
+      active: true,
+      updatedAt: updated,
+    })
+  );
+  await assertSucceeds(itemsCol.get());
+
+  // Reject invalid reward item (empty itemName, extra field)
+  await assertFails(
+    itemsCol.doc("RWD-ITM-BAD1").set({
+      itemName: "",
+      note: "Oops",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    itemsCol.doc("RWD-ITM-BAD2").set({
+      itemId: "RWD-ITM-BAD2",
+      itemName: "Bad",
+      note: "",
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(intruderDb.collection("users").doc(OWNER_UID).collection("reward_options").get());
+  await assertFails(intruderDb.collection("users").doc(OWNER_UID).collection("reward_items").get());
+  await assertFails(
+    intruderDb.collection("users").doc(OWNER_UID).collection("reward_options").doc("RWD-OPT-1").delete()
+  );
+  await assertFails(
+    intruderDb.collection("users").doc(OWNER_UID).collection("reward_items").doc("RWD-ITM-1").delete()
+  );
+
+  // Owner can delete
+  await assertSucceeds(optsCol.doc("RWD-OPT-1").delete());
+  await assertSucceeds(itemsCol.doc("RWD-ITM-1").delete());
+});
+

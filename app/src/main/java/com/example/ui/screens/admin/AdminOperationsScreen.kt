@@ -68,8 +68,10 @@ import com.example.data.model.BookingCategory
 import com.example.data.model.BookingStatus
 import com.example.data.model.ColdStorageDateHelper
 import com.example.data.model.DeliveryStatus
+import com.example.data.model.FarmerSellListingEntity
 import com.example.data.model.GstBillingCalculator
 import com.example.data.model.HomeDeliveryEntity
+import com.example.data.model.ProduceStatus
 import com.example.data.model.ServiceBookingEntity
 import com.example.data.model.TransactionEntity
 import com.example.data.model.UserEntity
@@ -93,12 +95,16 @@ fun AdminOperationsScreen(
     bookings: List<ServiceBookingEntity>,
     users: List<UserEntity>,
     transactions: List<TransactionEntity> = emptyList(),
+    farmerListings: List<FarmerSellListingEntity> = emptyList(),
     onUpdateDelivery: (HomeDeliveryEntity, DeliveryStatus, UserEntity?) -> Unit,
     onDeleteDelivery: (String) -> Unit = {},
     onAssignBooking: (ServiceBookingEntity, UserEntity) -> Unit,
     onAssignColdStoragePool: (ServiceBookingEntity) -> Unit = {},
     onUpdateBooking: (ServiceBookingEntity) -> Unit,
     onDeleteBooking: (String) -> Unit,
+    onAssignFarmerPickup: (FarmerSellListingEntity, UserEntity) -> Unit = { _, _ -> },
+    onApproveFarmerListing: (FarmerSellListingEntity) -> Unit = {},
+    onDenyFarmerListing: (String) -> Unit = {},
     onViewInvoice: (TransactionEntity) -> Unit = {},
     onDeleteInvoice: (String) -> Unit = {}
 ) {
@@ -107,9 +113,37 @@ fun AdminOperationsScreen(
     val assignableMembers = remember(users) {
         users.filter { it.role in listOf(UserRole.STAFF, UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER) }
     }
+    val unbilledDeliveries = remember(deliveries) {
+        deliveries.filter { it.invoiceNo.isBlank() }
+    }
+    val unbilledBookings = remember(bookings) {
+        bookings.filter { it.invoiceNo.isBlank() }
+    }
+    val pickupListings = remember(farmerListings) {
+        farmerListings.filter { it.takenFromHome && it.invoiceNo.isBlank() && it.status != ProduceStatus.BUY_COMPLETED }
+    }
+    val unbilledDeliveryNumbers = remember(unbilledDeliveries) {
+        var seq = 1L
+        buildMap {
+            unbilledDeliveries.forEach { d -> put(d.orderId, seq++) }
+        }
+    }
+    val unbilledBookingNumbers = remember(unbilledBookings) {
+        var seq = 1L
+        buildMap {
+            unbilledBookings.forEach { b -> put(b.bookingId, seq++) }
+        }
+    }
+    val unbilledPickupNumbers = remember(pickupListings) {
+        var seq = 1L
+        buildMap {
+            pickupListings.forEach { p -> put(p.listingId, seq++) }
+        }
+    }
 
     var assignDeliveryTarget by remember { mutableStateOf<HomeDeliveryEntity?>(null) }
     var assignBookingTarget by remember { mutableStateOf<ServiceBookingEntity?>(null) }
+    var assignPickupTarget by remember { mutableStateOf<FarmerSellListingEntity?>(null) }
     var editBookingTarget by remember { mutableStateOf<ServiceBookingEntity?>(null) }
     var pendingDeleteInvoice by remember { mutableStateOf<TransactionEntity?>(null) }
 
@@ -124,14 +158,26 @@ fun AdminOperationsScreen(
                 onClick = { selectedTab = 0 },
                 shape = SegmentedButtonDefaults.itemShape(0, 2)
             ) {
-                Text(S.t(lang, "Home Deliveries (${deliveries.size})", "होम डिलीवरी (${deliveries.size})"))
+                Text(
+                    S.t(
+                        lang,
+                        "Home Deliveries (${unbilledDeliveries.size + pickupListings.size})",
+                        "होम डिलीवरी (${unbilledDeliveries.size + pickupListings.size})"
+                    )
+                )
             }
             SegmentedButton(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
                 shape = SegmentedButtonDefaults.itemShape(1, 2)
             ) {
-                Text(S.t(lang, "Service & Bookings (${bookings.size})", "सर्विस व बुकिंग (${bookings.size})"))
+                Text(
+                    S.t(
+                        lang,
+                        "Service & Bookings (${unbilledBookings.size})",
+                        "सर्विस व बुकिंग (${unbilledBookings.size})"
+                    )
+                )
             }
         }
 
@@ -143,16 +189,16 @@ fun AdminOperationsScreen(
                 contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 80.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (deliveries.isEmpty()) {
+                if (unbilledDeliveries.isEmpty() && pickupListings.isEmpty()) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Default.LocalShipping,
-                            title = S.t(lang, "No Home Delivery Orders", "कोई होम डिलीवरी ऑर्डर नहीं"),
-                            subtitle = S.t(lang, "Customer grocery orders will appear here for staff assignment.", "ग्राहक राशन ऑर्डर यहाँ दिखाई देंगे।")
+                            title = S.t(lang, "No Pending Home Deliveries or Pickups", "कोई लंबित होम डिलीवरी या पिकअप नहीं"),
+                            subtitle = S.t(lang, "Only unbilled deliveries & home pickups appear here. Billed invoices move to Ledgers & Vault.", "यहाँ केवल बिना बिल वाली डिलीवरी व पिकअप दिखते हैं। बिल बनते ही वे लेजर व वॉल्ट में चले जाते हैं।")
                         )
                     }
                 } else {
-                    items(deliveries, key = { it.orderId }) { del ->
+                    items(unbilledDeliveries, key = { it.orderId }) { del ->
                         val items = del.items
                         val tone = when (del.status) {
                             DeliveryStatus.PENDING -> BadgeTone.WARNING
@@ -184,12 +230,28 @@ fun AdminOperationsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "${del.orderId} • ${del.customerName}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.weight(1f)
-                                    )
+                                    ) {
+                                        val delSeq = unbilledDeliveryNumbers[del.orderId]
+                                        if (delSeq != null) {
+                                            SequentialDotBadge(
+                                                rowNumber = delSeq,
+                                                isActive = del.status in listOf(
+                                                    DeliveryStatus.PENDING,
+                                                    DeliveryStatus.APPROVED_ASSIGNED,
+                                                    DeliveryStatus.OUT_FOR_DELIVERY
+                                                )
+                                            )
+                                        }
+                                        Text(
+                                            text = "${del.orderId} • ${del.customerName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                     StatusBadge(S.deliveryStatus(lang, del.status), tone)
                                 }
                                 Text(
@@ -357,6 +419,124 @@ fun AdminOperationsScreen(
                         }
                     }
                 }
+
+                if (pickupListings.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = S.t(
+                                lang,
+                                "Farmer Pickup from Home (${pickupListings.size})",
+                                "किसान उपज घर से पिकअप (${pickupListings.size})"
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                    items(pickupListings, key = { "PICKUP_${it.listingId}" }) { listing ->
+                        val pickupSeq = unbilledPickupNumbers[listing.listingId]
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_pickup_card_${listing.listingId}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (pickupSeq != null) {
+                                            SequentialDotBadge(
+                                                rowNumber = pickupSeq,
+                                                isActive = listing.status != ProduceStatus.BUY_COMPLETED
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = "${listing.listingId} • ${listing.farmerName}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "${listing.farmerMobile} • ${listing.farmerAddress}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    StatusBadge(
+                                        S.produceStatus(lang, listing.status),
+                                        if (listing.status == ProduceStatus.BUY_COMPLETED) BadgeTone.SUCCESS else BadgeTone.WARNING
+                                    )
+                                }
+                                Text(
+                                    text = "${S.t(lang, "Total", "कुल")}: ${S.formatCurrency(listing.totalAmount)} • ${
+                                        if (listing.assignedStaffName.isNotBlank()) {
+                                            S.t(lang, "Pickup Staff: ${listing.assignedStaffName} (${listing.assignedStaffId})", "पिकअप स्टाफ: ${listing.assignedStaffName} (${listing.assignedStaffId})")
+                                        } else {
+                                            S.t(lang, "Pickup Staff: Awaiting Assignment", "पिकअप स्टाफ: असाइन लंबित")
+                                        }
+                                    }",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (listing.assignedStaffName.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (listing.status != ProduceStatus.BUY_COMPLETED) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { assignPickupTarget = listing },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_assign_pickup_${listing.listingId}")
+                                        ) {
+                                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                if (listing.assignedStaffId.isBlank())
+                                                    S.t(lang, "Assign Pickup Staff", "पिकअप स्टाफ असाइन करें")
+                                                else
+                                                    S.t(lang, "Reassign Staff", "स्टाफ बदलें")
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onApproveFarmerListing(listing) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(S.t(lang, "Approve & Buy", "स्वीकृत व खरीदें"))
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDenyFarmerListing(listing.listingId) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(S.t(lang, "Deny", "अस्वीकृत"))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -366,16 +546,16 @@ fun AdminOperationsScreen(
                 contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 80.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (bookings.isEmpty()) {
+                if (unbilledBookings.isEmpty()) {
                     item {
                         EmptyStateCard(
                             icon = Icons.Default.Build,
-                            title = S.t(lang, "No Service / Tent / Vehicle / Cold Storage Bookings", "कोई सर्विस / टेंट / वाहन / कोल्ड स्टोरेज बुकिंग नहीं"),
-                            subtitle = S.t(lang, "New bookings appear with sequential Row # and active indicator dot.", "नई बुकिंग क्रम संख्या और सक्रिय डॉट के साथ दिखेंगी।")
+                            title = S.t(lang, "No Pending Service / Booking Jobs", "कोई लंबित सर्विस / बुकिंग नहीं"),
+                            subtitle = S.t(lang, "Only unbilled bookings appear here with 1, 2, 3... numbers. Billed jobs move to Ledgers & Vault.", "यहाँ केवल बिना बिल वाली बुकिंग क्रम संख्या के साथ दिखती हैं। बिल बनते ही वे लेजर व वॉल्ट में चली जाती हैं।")
                         )
                     }
                 } else {
-                    items(bookings, key = { it.bookingId }) { bkg ->
+                    items(unbilledBookings, key = { it.bookingId }) { bkg ->
                         val tone = when (bkg.status) {
                             BookingStatus.PENDING -> BadgeTone.WARNING
                             BookingStatus.APPROVED_ASSIGNED, BookingStatus.IN_PROGRESS -> BadgeTone.INFO
@@ -410,9 +590,10 @@ fun AdminOperationsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        if (bkg.status != BookingStatus.COMPLETED) {
+                                        val bookingSeq = unbilledBookingNumbers[bkg.bookingId]
+                                        if (bookingSeq != null) {
                                             SequentialDotBadge(
-                                                rowNumber = bkg.rowNumber,
+                                                rowNumber = bookingSeq,
                                                 isActive = bkg.status in listOf(
                                                     BookingStatus.PENDING,
                                                     BookingStatus.APPROVED_ASSIGNED,
@@ -666,6 +847,19 @@ fun AdminOperationsScreen(
         )
     }
 
+    assignPickupTarget?.let { listing ->
+        MemberPickerDialog(
+            lang = lang,
+            title = S.t(lang, "Assign Staff for Home Pickup", "घर से पिकअप हेतु स्टाफ असाइन करें"),
+            members = assignableMembers,
+            onDismiss = { assignPickupTarget = null },
+            onSelect = { member ->
+                onAssignFarmerPickup(listing, member)
+                assignPickupTarget = null
+            }
+        )
+    }
+
     editBookingTarget?.let { bkg ->
         var work1 by remember(bkg.bookingId) { mutableStateOf(bkg.workDetailsNo1) }
         var date by remember(bkg.bookingId) { mutableStateOf(bkg.preferredDate) }
@@ -783,7 +977,7 @@ fun AdminOperationsScreen(
 }
 
 @Composable
-private fun MemberPickerDialog(
+internal fun MemberPickerDialog(
     lang: AppLang,
     title: String,
     members: List<UserEntity>,

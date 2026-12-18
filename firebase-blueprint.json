@@ -282,6 +282,34 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["storeCode", "storeOwnerUid", "submittedByUid", "profileId", "name", "mobile", "address", "roleName", "syncedByAdmin", "createdAt", "updatedAt"]
+    },
+    "RewardOption": {
+      "title": "RewardOption",
+      "description": "Admin-configured reward option slab (by amount in INR and/or weight in Kg) shown in shopping and farmer selling carts.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "minAmount": { "type": "number" },
+        "minKg": { "type": "number" },
+        "rewardBenefit": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "minAmount", "minKg", "active", "createdAt", "updatedAt"]
+    },
+    "RewardItem": {
+      "title": "RewardItem",
+      "description": "Admin-configured reward item name shown in shopping and farmer selling carts.",
+      "type": "object",
+      "properties": {
+        "itemName": { "type": "string" },
+        "note": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["itemName", "active", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -336,6 +364,14 @@
     "/shared_store_registrations/{registrationId}": {
       "schema": { "$ref": "#/entities/SharedStoreRegistration" },
       "description": "Cross-device customer/member registration sync queue scoped to storeOwnerUid and submittedByUid."
+    },
+    "/users/{userId}/reward_options/{optionId}": {
+      "schema": { "$ref": "#/entities/RewardOption" },
+      "description": "Admin CRM reward options (amount/kg slabs) synced to customer/farmer/member carts."
+    },
+    "/users/{userId}/reward_items/{itemId}": {
+      "schema": { "$ref": "#/entities/RewardItem" },
+      "description": "Admin CRM reward items list synced to customer/farmer/member carts."
     }
   }
 }

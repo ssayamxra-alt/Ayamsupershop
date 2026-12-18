@@ -78,6 +78,7 @@ import com.example.data.model.TimeSlot
 import com.example.data.model.TransactionEntity
 import com.example.data.model.UnitConversionHelper
 import com.example.data.model.UserEntity
+import com.example.data.model.UserRole
 import com.example.data.model.VehicleSubType
 import com.example.ui.components.AccountMyHistoryView
 import com.example.ui.components.AssignedDeliveryCard
@@ -87,6 +88,7 @@ import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.CategoryFilterSearchableDropdown
 import com.example.ui.components.CombinedInventoryLookupSuggestions
 import com.example.ui.components.CombinedInventorySearchHelper
+import com.example.ui.components.DeleteOwnAccountSectionCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MeasureUnitSearchableDropdown
 import com.example.ui.components.MeasureUnitSelectorChip
@@ -112,17 +114,18 @@ fun TechnicianPortalScreen(
     onCompleteDeliveryPayment: (HomeDeliveryEntity, PaymentMode) -> Unit = { _, _ -> },
     onUpdateBooking: (ServiceBookingEntity) -> Unit,
     onCompleteJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit,
-    onPlaceShopOrder: (String, PaymentMode, Boolean) -> Unit,
+    onPlaceShopOrder: (String, PaymentMode, Boolean, String) -> Unit,
     onAddShopCart: (InventoryItemEntity, MeasureUnit) -> Unit,
     onAddManualShopItem: (CartLineItem) -> Unit = {},
-    onSubmitProduceSell: (List<CartLineItem>) -> Unit,
+    onSubmitProduceSell: (List<CartLineItem>, String) -> Unit,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
     onGenerateAmcFeeInvoice: (AmcContractEntity, PaymentMode) -> Unit = { _, _ -> },
     onPrintAmcTerms: (AmcContractEntity) -> Unit = {},
     onShareAmcPdf: (AmcContractEntity) -> Unit = {},
     onDeleteAmc: (String) -> Unit = {},
-    onViewInvoice: (TransactionEntity) -> Unit
+    onViewInvoice: (TransactionEntity) -> Unit,
+    onDeleteOwnAccount: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -249,7 +252,8 @@ fun TechnicianPortalScreen(
                         onUpdateDelivery = onUpdateDelivery,
                         onCompleteDeliveryPayment = onCompleteDeliveryPayment,
                         onUpdateBooking = onUpdateBooking,
-                        onCompleteJobPayment = onCompleteJobPayment
+                        onCompleteJobPayment = onCompleteJobPayment,
+                        onDeleteOwnAccount = onDeleteOwnAccount
                     )
                     1 -> TechShopAndProduceTab(
                         lang = lang,
@@ -296,7 +300,8 @@ private fun TechJobsQueueTab(
     onUpdateDelivery: (HomeDeliveryEntity, DeliveryStatus) -> Unit,
     onCompleteDeliveryPayment: (HomeDeliveryEntity, PaymentMode) -> Unit,
     onUpdateBooking: (ServiceBookingEntity) -> Unit,
-    onCompleteJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit
+    onCompleteJobPayment: (ServiceBookingEntity, List<CartLineItem>, String, PaymentMode) -> Unit,
+    onDeleteOwnAccount: () -> Unit = {}
 ) {
     val myDeliveries = remember(deliveries, currentUser.uniqueId) {
         deliveries.filter {
@@ -372,6 +377,16 @@ private fun TechJobsQueueTab(
                 )
             }
         }
+
+        if (currentUser.role in listOf(UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER)) {
+            item(key = "delete_own_account_footer") {
+                DeleteOwnAccountSectionCard(
+                    lang = lang,
+                    currentUser = currentUser,
+                    onConfirmDeleteAccount = onDeleteOwnAccount
+                )
+            }
+        }
     }
 }
 
@@ -382,8 +397,8 @@ private fun TechShopAndProduceTab(
     inventory: List<InventoryItemEntity>,
     onAddShopCart: (InventoryItemEntity, MeasureUnit) -> Unit,
     onAddManualShopItem: (CartLineItem) -> Unit,
-    onPlaceShopOrder: (String, PaymentMode, Boolean) -> Unit,
-    onSubmitProduceSell: (List<CartLineItem>) -> Unit
+    onPlaceShopOrder: (String, PaymentMode, Boolean, String) -> Unit,
+    onSubmitProduceSell: (List<CartLineItem>, String) -> Unit
 ) {
     var produceName by remember { mutableStateOf("") }
     var selectedProduceInv by remember { mutableStateOf<InventoryItemEntity?>(null) }
@@ -480,7 +495,7 @@ private fun TechShopAndProduceTab(
                                 } else {
                                     CartLineItem("", produceName.trim(), produceName.trim(), produceUnit.name, q, r, false, true)
                                 }
-                                onSubmitProduceSell(listOf(line))
+                                onSubmitProduceSell(listOf(line), "")
                                 produceName = ""
                                 selectedProduceInv = null
                             }
@@ -600,7 +615,7 @@ private fun TechShopAndProduceTab(
                                     onAddManualShopItem(
                                         CartLineItem("", clean, clean, manualShopUnit.name, q, r, false, true)
                                     )
-                                    onPlaceShopOrder("Shop Counter Pickup", PaymentMode.CASH, false)
+                                    onPlaceShopOrder("Shop Counter Pickup", PaymentMode.CASH, false, "")
                                     shopSearch = ""
                                 }
                             },
@@ -645,7 +660,7 @@ private fun TechShopAndProduceTab(
                         )
                         Button(onClick = {
                             onAddShopCart(item, chosenUnit)
-                            onPlaceShopOrder("Shop Counter Pickup", PaymentMode.CASH, false)
+                            onPlaceShopOrder("Shop Counter Pickup", PaymentMode.CASH, false, "")
                         }) {
                             Text(S.t(lang, "Order", "ऑर्डर"))
                         }

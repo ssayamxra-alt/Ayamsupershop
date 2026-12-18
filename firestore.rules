@@ -234,6 +234,20 @@ service cloud.firestore {
              data.primary is bool;
     }
 
+    function isValidRewardOption(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.minAmount is number && data.minAmount >= 0 &&
+             data.minKg is number && data.minKg >= 0 &&
+             (!('rewardBenefit' in data) || (data.rewardBenefit is string && data.rewardBenefit.size() <= 200)) &&
+             data.active is bool;
+    }
+
+    function isValidRewardItem(data) {
+      return data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 160 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             data.active is bool;
+    }
+
     match /users/{userId} {
 
       match /config/{configId} {
@@ -444,6 +458,44 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['bankName', 'accountNumber', 'accountHolderName', 'ifscCode', 'linkedMobile', 'upiId', 'primary', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(bankId);
+      }
+
+      match /reward_options/{optionId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(optionId);
+        allow create: if isOwner(userId) &&
+                         isValidId(optionId) &&
+                         incoming().keys().hasAll(['title', 'minAmount', 'minKg', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'minAmount', 'minKg', 'rewardBenefit', 'active', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidRewardOption(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(optionId) &&
+                         isValidRewardOption(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'minAmount', 'minKg', 'rewardBenefit', 'active', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(optionId);
+      }
+
+      match /reward_items/{itemId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll(['itemName', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['itemName', 'note', 'active', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidRewardItem(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidRewardItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['itemName', 'note', 'active', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(itemId);
       }
     }
 

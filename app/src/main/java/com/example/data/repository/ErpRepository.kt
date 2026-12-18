@@ -25,6 +25,9 @@ import com.example.data.model.PaymentMode
 import com.example.data.model.PrintSettings
 import com.example.data.model.ProduceStatus
 import com.example.data.model.RegistrationOutcome
+import com.example.data.model.RewardCartSelectionHelper
+import com.example.data.model.RewardItemEntity
+import com.example.data.model.RewardOptionEntity
 import com.example.data.model.ServiceBookingEntity
 import com.example.data.model.SharedStoreRegistrationEntity
 import com.example.data.model.SharedSyncResult
@@ -216,6 +219,18 @@ class ErpRepository(
                 .sortedWith(compareByDescending<BankAccountEntity> { it.primary }.thenBy { it.createdAtMillis })
         }
 
+    fun observeRewardOptions(uid: String): Flow<List<RewardOptionEntity>> =
+        observeSubcollection(uid, "reward_options") { snap ->
+            snap.toObjects(RewardOptionEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(compareBy<RewardOptionEntity> { it.minAmount }.thenBy { it.minKg }.thenBy { it.createdAtMillis })
+        }
+
+    fun observeRewardItems(uid: String): Flow<List<RewardItemEntity>> =
+        observeSubcollection(uid, "reward_items") { snap ->
+            snap.toObjects(RewardItemEntity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(compareBy<RewardItemEntity> { it.itemName.lowercase() }.thenBy { it.createdAtMillis })
+        }
+
     suspend fun initializeStore(uid: String): Result<Unit> {
         var path = "users/$uid/config/store"
         return try {
@@ -273,10 +288,15 @@ class ErpRepository(
         }
     }
 
+    private val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
+
+    private fun normalizeProfileId(raw: String): String =
+        raw.trim().replace(Regex("\\s+"), "").uppercase(Locale.US)
+
     suspend fun getUserById(id: String): UserEntity? {
         val uid = auth.currentUser?.uid ?: return null
-        val clean = id.trim()
-        if (clean.isBlank()) return null
+        val clean = normalizeProfileId(id)
+        if (clean.isBlank() || !validDocIdRegex.matches(clean)) return null
         val path = "users/$uid/profiles/$clean"
         val docRef = userRoot(uid).collection("profiles").document(clean)
         return try {
@@ -321,7 +341,7 @@ class ErpRepository(
     suspend fun findUserForPortal(identifier: String, portal: LoginPortal): UserEntity? {
         val clean = identifier.trim()
         if (clean.isBlank()) return null
-        val user = getUserByMobile(clean) ?: getUserById(clean.uppercase()) ?: return null
+        val user = getUserByMobile(clean) ?: getUserById(normalizeProfileId(clean)) ?: return null
         val allowed = when (portal) {
             LoginPortal.MASTER_ADMIN -> user.role == UserRole.ADMIN
             LoginPortal.STAFF_TECH_MECH -> user.role in listOf(
@@ -368,18 +388,20 @@ class ErpRepository(
     }
 
     suspend fun upsertUser(user: UserEntity): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/profiles/${user.uniqueId}"
+        val cleanId = normalizeProfileId(user.uniqueId)
+        val normalizedUser = if (cleanId == user.uniqueId) user else user.copy(uniqueId = cleanId)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/profiles/$cleanId"
         return try {
             val uid = requireUserId()
-            require(user.uniqueId.isNotBlank()) { "Profile ID required" }
-            require(user.name.isNotBlank()) { "Name required" }
-            require(user.mobile.length in 10..15) { "Valid 10-digit mobile required" }
-            val ref = userRoot(uid).collection("profiles").document(user.uniqueId)
+            require(cleanId.isNotBlank() && validDocIdRegex.matches(cleanId)) { "Valid Profile ID required" }
+            require(normalizedUser.name.isNotBlank()) { "Name required" }
+            require(normalizedUser.mobile.length in 10..15) { "Valid 10-digit mobile required" }
+            val ref = userRoot(uid).collection("profiles").document(cleanId)
             docPath = ref.path
             if (ref.get().await().exists()) {
-                ref.update(user.toUpdateMap()).await()
+                ref.update(normalizedUser.toUpdateMap()).await()
             } else {
-                ref.set(user.toCreateMap()).await()
+                ref.set(normalizedUser.toCreateMap()).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -747,11 +769,12 @@ class ErpRepository(
     }
 
     suspend fun deleteUser(uniqueId: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/profiles/$uniqueId"
+        val cleanId = normalizeProfileId(uniqueId)
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/profiles/$cleanId"
         return try {
             val uid = requireUserId()
-            require(uniqueId.isNotBlank()) { "Profile ID required" }
-            val ref = userRoot(uid).collection("profiles").document(uniqueId)
+            require(cleanId.isNotBlank() && validDocIdRegex.matches(cleanId)) { "Valid Profile ID required" }
+            val ref = userRoot(uid).collection("profiles").document(cleanId)
             docPath = ref.path
             ref.delete().await()
             Result.success(Unit)
@@ -1019,7 +1042,8 @@ class ErpRepository(
         address: String,
         items: List<CartLineItem>,
         paymentMode: PaymentMode,
-        isHomeDelivery: Boolean
+        isHomeDelivery: Boolean,
+        rewardNote: String = ""
     ): Result<Pair<HomeDeliveryEntity, TransactionEntity>> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/home_deliveries"
         return try {
@@ -1032,6 +1056,9 @@ class ErpRepository(
             val resolvedAddress = address.ifBlank { customer.address }.ifBlank { "MAHULI CHAUK" }
 
             deductSoldItemsFromInventory(uid, items)
+
+            val baseNote = if (isHomeDelivery) "Home Delivery Order $orderId" else "Shop Order $orderId"
+            val combinedNote = if (rewardNote.isNotBlank()) "$baseNote • $rewardNote".take(500) else baseNote
 
             val tx = TransactionEntity(
                 invoiceNo = invoiceNo,
@@ -1046,7 +1073,7 @@ class ErpRepository(
                 subtotal = total,
                 totalAmount = total,
                 paymentModeName = paymentMode.name,
-                notes = if (isHomeDelivery) "Home Delivery Order $orderId" else "Shop Order $orderId"
+                notes = combinedNote
             )
             val txRef = userRoot(uid).collection("transactions").document(invoiceNo)
             docPath = txRef.path
@@ -1611,6 +1638,30 @@ class ErpRepository(
         }
     }
 
+    suspend fun assignFarmerListingPickup(
+        listing: FarmerSellListingEntity,
+        member: UserEntity
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/farmer_sell_listings/${listing.listingId}"
+        return try {
+            val uid = requireUserId()
+            require(listing.listingId.isNotBlank()) { "Listing ID required" }
+            val updated = listing.copy(
+                assignedStaffId = member.uniqueId,
+                assignedStaffName = member.name
+            )
+            val listRef = userRoot(uid).collection("farmer_sell_listings").document(listing.listingId)
+            docPath = listRef.path
+            listRef.update(updated.toUpdateMap()).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteFarmerListing(listingId: String): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/farmer_sell_listings/$listingId"
         return try {
@@ -2111,6 +2162,166 @@ class ErpRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ==================== CRM REWARD OPTIONS & REWARD ITEMS ====================
+
+    suspend fun saveRewardOption(option: RewardOptionEntity, isNew: Boolean): Result<RewardOptionEntity> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_options"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = option.title.trim().take(160)
+            require(cleanTitle.isNotEmpty()) { "Reward option title is required" }
+            require(option.minAmount >= 0.0) { "Amount cannot be negative" }
+            require(option.minKg >= 0.0) { "Weight (Kg) cannot be negative" }
+
+            val col = userRoot(uid).collection("reward_options")
+            val targetId = if (isNew || option.optionId.isBlank()) {
+                "RWD-${System.currentTimeMillis().toString().takeLast(8)}"
+            } else {
+                option.optionId
+            }
+            val ref = col.document(targetId)
+            docPath = ref.path
+            val normalized = option.copy(optionId = targetId, title = cleanTitle)
+            if (isNew || option.optionId.isBlank()) {
+                ref.set(normalized.toCreateMap()).await()
+            } else {
+                ref.update(normalized.toUpdateMap()).await()
+            }
+            Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRewardOption(optionId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_options/$optionId"
+        return try {
+            val uid = requireUserId()
+            require(optionId.isNotBlank()) { "Reward option ID required" }
+            val ref = userRoot(uid).collection("reward_options").document(optionId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveRewardItem(item: RewardItemEntity, isNew: Boolean): Result<RewardItemEntity> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_items"
+        return try {
+            val uid = requireUserId()
+            val cleanName = item.itemName.trim().take(160)
+            require(cleanName.isNotEmpty()) { "Reward item name is required" }
+
+            val col = userRoot(uid).collection("reward_items")
+            val targetId = if (isNew || item.itemId.isBlank()) {
+                "RWI-${System.currentTimeMillis().toString().takeLast(8)}"
+            } else {
+                item.itemId
+            }
+            val ref = col.document(targetId)
+            docPath = ref.path
+            val normalized = item.copy(itemId = targetId, itemName = cleanName)
+            if (isNew || item.itemId.isBlank()) {
+                ref.set(normalized.toCreateMap()).await()
+            } else {
+                ref.update(normalized.toUpdateMap()).await()
+            }
+            Result.success(normalized)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRewardItem(itemId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_items/$itemId"
+        return try {
+            val uid = requireUserId()
+            require(itemId.isNotBlank()) { "Reward item ID required" }
+            val ref = userRoot(uid).collection("reward_items").document(itemId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replaceRewardOptionsFromCsv(rawCsv: String): Result<Int> {
+        val docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_options"
+        return try {
+            val uid = requireUserId()
+            val col = userRoot(uid).collection("reward_options")
+            val parsed = RewardCartSelectionHelper.parseCommaSeparated(rawCsv)
+            val existing = col.get().await().documents
+            val batch = db.batch()
+            existing.forEach { doc -> batch.delete(doc.reference) }
+            val stamp = System.currentTimeMillis()
+            parsed.forEachIndexed { idx, label ->
+                val docId = "RWD-${(idx + 1).toString().padStart(3, '0')}-${(stamp % 100000)}"
+                val entity = RewardOptionEntity(
+                    optionId = docId,
+                    title = label,
+                    minAmount = 0.0,
+                    minKg = 0.0,
+                    rewardBenefit = "",
+                    active = true
+                )
+                batch.set(col.document(docId), entity.toCreateMap())
+            }
+            batch.commit().await()
+            Result.success(parsed.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun replaceRewardItemsFromCsv(rawCsv: String): Result<Int> {
+        val docPath = "users/${auth.currentUser?.uid ?: "unauth"}/reward_items"
+        return try {
+            val uid = requireUserId()
+            val col = userRoot(uid).collection("reward_items")
+            val parsed = RewardCartSelectionHelper.parseCommaSeparated(rawCsv)
+            val existing = col.get().await().documents
+            val batch = db.batch()
+            existing.forEach { doc -> batch.delete(doc.reference) }
+            val stamp = System.currentTimeMillis()
+            parsed.forEachIndexed { idx, label ->
+                val docId = "RWI-${(idx + 1).toString().padStart(3, '0')}-${(stamp % 100000)}"
+                val entity = RewardItemEntity(
+                    itemId = docId,
+                    itemName = label,
+                    note = "",
+                    active = true
+                )
+                batch.set(col.document(docId), entity.toCreateMap())
+            }
+            batch.commit().await()
+            Result.success(parsed.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

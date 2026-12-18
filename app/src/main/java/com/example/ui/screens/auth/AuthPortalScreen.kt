@@ -452,8 +452,8 @@ fun AuthPortalScreen(
                             Text(
                                 text = S.t(
                                     lang,
-                                    "Automatic Unique ID (CUST-001, FARM-001, STF-001, TECH-001, MECH-001, DRV-001, VND-001) will be generated upon OTP verification.",
-                                    "OTP सत्यापन के बाद स्वचालित यूनिक ID (CUST-001, FARM-001, STF-001, TECH-001, MECH-001, DRV-001, VND-001) जनरेट होगी।"
+                                    "Automatic Unique ID (CUST-001, FARM-001, TECH-001, MECH-001, DRV-001, VND-001) will be generated upon OTP verification. Staff (STF) accounts are added only by Master Admin.",
+                                    "OTP सत्यापन के बाद स्वचालित यूनिक ID (CUST-001, FARM-001, TECH-001, MECH-001, DRV-001, VND-001) जनरेट होगी। स्टाफ (STF) खाता केवल मास्टर एडमिन द्वारा ही जोड़ा जाता है।"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -471,7 +471,6 @@ fun AuthPortalScreen(
                                 listOf(
                                     UserRole.CUSTOMER,
                                     UserRole.FARMER,
-                                    UserRole.STAFF,
                                     UserRole.TECHNICIAN,
                                     UserRole.MECHANIC,
                                     UserRole.DRIVER,

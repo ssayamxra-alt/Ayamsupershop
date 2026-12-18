@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BusinessCenter
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
@@ -119,6 +121,10 @@ fun AdminPortalScreen(
     bankAccounts: List<BankAccountEntity>,
     isVaultUnlocked: Boolean,
     vaultLedger: List<VaultLedgerEntryEntity>,
+    rewardOptions: List<com.example.data.model.RewardOptionEntity> = emptyList(),
+    rewardItems: List<com.example.data.model.RewardItemEntity> = emptyList(),
+    onSaveRewardOptionsCsv: (String) -> Unit = {},
+    onSaveRewardItemsCsv: (String) -> Unit = {},
     storeSyncCode: String = PreferencesManager.DEFAULT_STORE_CODE,
     storeSyncLinkState: StoreSyncLinkState = StoreSyncLinkState(),
     pendingRemoteSyncCount: Int = 0,
@@ -144,6 +150,7 @@ fun AdminPortalScreen(
     onDeleteInvoice: (String) -> Unit = {},
     onApproveFarmerListing: (FarmerSellListingEntity) -> Unit,
     onDenyFarmerListing: (String) -> Unit,
+    onAssignFarmerPickup: (FarmerSellListingEntity, UserEntity) -> Unit = { _, _ -> },
     onRecordVendorPurchase: (UserEntity, List<CartLineItem>, PaymentMode, String, Boolean, Double, String) -> Unit,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit,
     onApproveAmc: (AmcContractEntity) -> Unit,
@@ -237,6 +244,9 @@ fun AdminPortalScreen(
                         onSaveGst = onSaveGst,
                         onViewInvoice = onViewInvoice,
                         onDeleteInvoice = onDeleteInvoice,
+                        onApproveFarmerListing = onApproveFarmerListing,
+                        onDenyFarmerListing = onDenyFarmerListing,
+                        onAssignFarmerPickup = onAssignFarmerPickup,
                         onNavigateTab = { selectedTab = it }
                     )
                     1 -> AdminInventoryScreen(
@@ -255,12 +265,16 @@ fun AdminPortalScreen(
                         bookings = bookings,
                         users = users,
                         transactions = transactions,
+                        farmerListings = farmerListings,
                         onUpdateDelivery = onUpdateDelivery,
                         onDeleteDelivery = onDeleteDelivery,
                         onAssignBooking = onAssignBooking,
                         onAssignColdStoragePool = onAssignColdStoragePool,
                         onUpdateBooking = onUpdateBooking,
                         onDeleteBooking = onDeleteBooking,
+                        onAssignFarmerPickup = onAssignFarmerPickup,
+                        onApproveFarmerListing = onApproveFarmerListing,
+                        onDenyFarmerListing = onDenyFarmerListing,
                         onViewInvoice = onViewInvoice,
                         onDeleteInvoice = onDeleteInvoice
                     )
@@ -296,6 +310,10 @@ fun AdminPortalScreen(
                         bankAccounts = bankAccounts,
                         isVaultUnlocked = isVaultUnlocked,
                         vaultLedger = vaultLedger,
+                        rewardOptions = rewardOptions,
+                        rewardItems = rewardItems,
+                        onSaveRewardOptionsCsv = onSaveRewardOptionsCsv,
+                        onSaveRewardItemsCsv = onSaveRewardItemsCsv,
                         onSaveAmc = onSaveAmc,
                         onApproveAmc = onApproveAmc,
                         onGenerateAmcFeeInvoice = onGenerateAmcFeeInvoice,
@@ -337,6 +355,9 @@ private fun AdminDashboardHome(
     onSaveGst: (String) -> Unit,
     onViewInvoice: (TransactionEntity) -> Unit,
     onDeleteInvoice: (String) -> Unit,
+    onApproveFarmerListing: (FarmerSellListingEntity) -> Unit,
+    onDenyFarmerListing: (String) -> Unit,
+    onAssignFarmerPickup: (FarmerSellListingEntity, UserEntity) -> Unit,
     onNavigateTab: (Int) -> Unit
 ) {
     var globalQuery by remember { mutableStateOf("") }
@@ -344,6 +365,10 @@ private fun AdminDashboardHome(
     var historyFilter by remember { mutableIntStateOf(0) } // 0 = All, 1 = Selling/Credit, 2 = Buying/Debit
     var historyQuery by remember { mutableStateOf("") }
     var pendingDeleteInvoice by remember { mutableStateOf<TransactionEntity?>(null) }
+    var assignPickupTarget by remember { mutableStateOf<FarmerSellListingEntity?>(null) }
+    val assignableMembers = remember(users) {
+        users.filter { it.role in listOf(UserRole.STAFF, UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER) }
+    }
 
     val activeTransactions = remember(transactions) { InvoiceRetentionHelper.filterActive(transactions) }
     val totalSales = activeTransactions.filter {
@@ -599,211 +624,6 @@ private fun AdminDashboardHome(
                 }
             }
         }
-
-        // Admin Invoice History (Live list of all shop, delivery, service, farmer & vendor bills)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = S.t(lang, "Admin Invoice History (${activeTransactions.size})", "एडमिन बिल इतिहास (${activeTransactions.size})"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    TextButton(onClick = { onNavigateTab(4) }) {
-                        Text(S.t(lang, "Open Vault →", "वॉल्ट खोलें →"))
-                    }
-                }
-                Text(
-                    text = S.t(lang, "Invoices auto-delete 2 months after generation.", "बिल बनने के 2 महीने बाद इतिहास स्वतः साफ हो जाता है।"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = historyFilter == 0,
-                        onClick = { historyFilter = 0 },
-                        label = { Text(S.t(lang, "All (${activeTransactions.size})", "सभी (${activeTransactions.size})")) },
-                        modifier = Modifier.testTag("admin_history_filter_all")
-                    )
-                    val sellCount = activeTransactions.count {
-                        it.type in listOf(TransactionType.CUSTOMER_SELL, TransactionType.DELIVERY_ORDER, TransactionType.SERVICE_BILL)
-                    }
-                    val buyCount = activeTransactions.count {
-                        it.type in listOf(TransactionType.FARMER_BUY, TransactionType.VENDOR_BUY)
-                    }
-                    FilterChip(
-                        selected = historyFilter == 1,
-                        onClick = { historyFilter = 1 },
-                        label = { Text(S.t(lang, "Selling ($sellCount)", "बिक्री ($sellCount)")) },
-                        modifier = Modifier.testTag("admin_history_filter_sell")
-                    )
-                    FilterChip(
-                        selected = historyFilter == 2,
-                        onClick = { historyFilter = 2 },
-                        label = { Text(S.t(lang, "Buying ($buyCount)", "खरीदी ($buyCount)")) },
-                        modifier = Modifier.testTag("admin_history_filter_buy")
-                    )
-                }
-                OutlinedTextField(
-                    value = historyQuery,
-                    onValueChange = { historyQuery = it },
-                    label = {
-                        Text(
-                            S.t(
-                                lang,
-                                "Search Invoices (Bill No, Party, Mobile, Item)",
-                                "बिल खोजें (बिल नं., नाम, मोबाइल, आइटम)"
-                            )
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (historyQuery.isNotEmpty()) {
-                            IconButton(onClick = { historyQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = S.t(lang, "Clear", "साफ़ करें"))
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_history_search")
-                )
-            }
-        }
-
-        if (adminHistoryList.isEmpty()) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            S.t(lang, "No billed invoices yet. POS, Delivery & Service bills will list here immediately.", "अभी कोई बिल नहीं है। POS, डिलीवरी व सर्विस बिल यहाँ तुरंत दिखेंगे।"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else {
-            items(adminHistoryList, key = { "ADM_HIST_${it.invoiceNo}" }) { tx ->
-                val isSell = tx.type in listOf(TransactionType.CUSTOMER_SELL, TransactionType.DELIVERY_ORDER, TransactionType.SERVICE_BILL)
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_history_row_${tx.invoiceNo}")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = "${tx.invoiceNo} • ${tx.partyName}",
-                                    fontFamily = AyamMonoFontFamily,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "${S.txType(lang, tx.type)} • ${S.payment(lang, tx.paymentMode)} • ${S.t(lang, "By", "द्वारा")}: ${tx.handledByName}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusBadge(
-                                        text = if (isSell) S.t(lang, "Selling", "बिक्री") else S.t(lang, "Buying", "खरीदी"),
-                                        tone = if (isSell) BadgeTone.SUCCESS else BadgeTone.WARNING
-                                    )
-                                    StatusBadge(
-                                        text = if (tx.isGstInvoice) "GST ${tx.gstRatePercent}%" else S.t(lang, "Non-GST", "बिना GST"),
-                                        tone = if (tx.isGstInvoice) BadgeTone.INFO else BadgeTone.NEUTRAL
-                                    )
-                                }
-                            }
-                            Text(
-                                text = S.formatCurrency(tx.totalAmount),
-                                fontFamily = AyamMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = { pendingDeleteInvoice = tx },
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("admin_history_delete_${tx.invoiceNo}")
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = S.t(lang, "Delete Invoice", "बिल हटाएँ"),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    S.t(lang, "Delete", "हटाएँ"),
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onViewInvoice(tx) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("admin_history_view_${tx.invoiceNo}")
-                            ) {
-                                Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(S.t(lang, "View", "देखें"))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pendingDeleteInvoice?.let { tx ->
-        DeleteInvoiceConfirmDialog(
-            lang = lang,
-            tx = tx,
-            onDismiss = { pendingDeleteInvoice = null },
-            onConfirmDelete = {
-                pendingDeleteInvoice = null
-                onDeleteInvoice(tx.invoiceNo)
-            }
-        )
     }
 }
 

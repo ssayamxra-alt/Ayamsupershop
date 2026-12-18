@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -61,10 +62,12 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -105,13 +108,39 @@ fun AppNavigation(auth: FirebaseAuth? = null) {
     var authRefreshTick by remember { mutableIntStateOf(0) }
     var firebaseInitTick by remember { mutableIntStateOf(0) }
 
-    val resolvedAuth = remember(auth, context, runtimeFirebaseJson, firebaseInitTick) {
-        auth ?: if (RuntimeFirebaseInitializer.ensureInitialized(context, runtimeFirebaseJson)) {
-            runCatching { Firebase.auth }.getOrNull()
-        } else {
-            null
+    var resolvedAuthState by remember(auth) { mutableStateOf(auth) }
+    var isResolvingAuth by remember(auth) { mutableStateOf(auth == null) }
+
+    LaunchedEffect(auth, context, runtimeFirebaseJson, firebaseInitTick) {
+        if (auth != null) {
+            resolvedAuthState = auth
+            isResolvingAuth = false
+            return@LaunchedEffect
         }
+        val initialized = withContext(Dispatchers.IO) {
+            if (RuntimeFirebaseInitializer.ensureInitialized(context, runtimeFirebaseJson)) {
+                runCatching { Firebase.auth }.getOrNull()
+            } else {
+                null
+            }
+        }
+        resolvedAuthState = initialized
+        isResolvingAuth = false
     }
+
+    if (isResolvingAuth) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    val resolvedAuth = resolvedAuthState
 
     if (resolvedAuth == null) {
         CloudAuthScreen(
@@ -275,6 +304,8 @@ private fun SignedInPortalContent(
     val hardwareDevices by vm.hardwareDevices.collectAsStateWithLifecycle()
     val vaultLedger by vm.vaultLedger.collectAsStateWithLifecycle()
     val bankAccounts by vm.bankAccounts.collectAsStateWithLifecycle()
+    val rewardOptions by vm.rewardOptions.collectAsStateWithLifecycle()
+    val rewardItems by vm.rewardItems.collectAsStateWithLifecycle()
 
     val liveScaleGrams by vm.liveScaleGrams.collectAsStateWithLifecycle()
     val hasConnectedScale by vm.hasConnectedScale.collectAsStateWithLifecycle()
@@ -311,6 +342,10 @@ private fun SignedInPortalContent(
             bankAccounts = bankAccounts,
             isVaultUnlocked = isVaultUnlocked,
             vaultLedger = vaultLedger,
+            rewardOptions = rewardOptions,
+            rewardItems = rewardItems,
+            onSaveRewardOptionsCsv = vm::saveRewardOptionsCsv,
+            onSaveRewardItemsCsv = vm::saveRewardItemsCsv,
             storeSyncCode = storeSyncCode,
             storeSyncLinkState = storeSyncLinkState,
             pendingRemoteSyncCount = incomingSharedRegistrations.count { !it.syncedByAdmin },
@@ -336,6 +371,7 @@ private fun SignedInPortalContent(
             onDeleteInvoice = vm::deleteTransaction,
             onApproveFarmerListing = vm::approveAndBuyFarmerListing,
             onDenyFarmerListing = vm::denyAndDeleteFarmerListing,
+            onAssignFarmerPickup = vm::assignFarmerListingPickup,
             onRecordVendorPurchase = vm::recordVendorPurchase,
             onSaveAmc = vm::saveAmcContract,
             onApproveAmc = vm::approveAmcContract,
@@ -400,13 +436,16 @@ private fun SignedInPortalContent(
             onUpdateBooking = vm::updateServiceBooking,
             onCompleteServiceJobPayment = vm::completeServiceJobPayment,
             onApproveFarmerListing = vm::approveAndBuyFarmerListing,
+            onAssignFarmerPickup = vm::assignFarmerListingPickup,
             onCreateBooking = vm::createBooking,
             onSaveAmc = vm::saveAmcContract,
             onGenerateAmcFeeInvoice = { contract, pm -> vm.generateAmcFeeInvoice(contract, pm) },
             onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
             onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
             onDeleteAmc = vm::deleteAmcContract,
-            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = true) }
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = true) },
+            rewardOptions = rewardOptions,
+            rewardItems = rewardItems
         )
 
         UserRole.TECHNICIAN, UserRole.MECHANIC, UserRole.DRIVER -> TechnicianPortalScreen(
@@ -429,9 +468,9 @@ private fun SignedInPortalContent(
             onPlaceShopOrder = vm::checkoutShopCart,
             onAddShopCart = { item, unit -> vm.addToShopCart(item, 1.0, unit) },
             onAddManualShopItem = vm::addManualToShopCart,
-            onSubmitProduceSell = { list ->
+            onSubmitProduceSell = { list, rewardNote ->
                 list.forEach { vm.addToFarmerSellCart(it) }
-                vm.submitFarmerSellCart(false, PaymentMode.CASH)
+                vm.submitFarmerSellCart(false, PaymentMode.CASH, rewardNote)
             },
             onCreateBooking = vm::createBooking,
             onSaveAmc = vm::saveAmcContract,
@@ -439,7 +478,8 @@ private fun SignedInPortalContent(
             onPrintAmcTerms = { contract -> vm.printAmcWithTerms(context, contract) },
             onShareAmcPdf = { contract -> vm.shareAmcWithTermsPdf(context, contract) },
             onDeleteAmc = vm::deleteAmcContract,
-            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) }
+            onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) },
+            onDeleteOwnAccount = vm::deleteOwnAccount
         )
 
         UserRole.CUSTOMER, UserRole.FARMER, UserRole.VENDOR -> CustomerPortalScreen(
@@ -463,8 +503,8 @@ private fun SignedInPortalContent(
             onUpdateShopItem = vm::updateShopCartItem,
             onRemoveShopItem = vm::removeShopCartItem,
             onCheckoutShop = vm::checkoutShopCart,
-            onDirectShopInvoiceAction = { addr, pm, isHome, action ->
-                vm.checkoutShopCartWithAction(context, addr, pm, isHome, action)
+            onDirectShopInvoiceAction = { addr, pm, isHome, action, rewardNote ->
+                vm.checkoutShopCartWithAction(context, addr, pm, isHome, action, rewardNote)
             },
             onAddFarmerSellItem = vm::addToFarmerSellCart,
             onUpdateFarmerSellItem = vm::updateFarmerSellCartItem,
@@ -479,7 +519,8 @@ private fun SignedInPortalContent(
             onDeleteAmc = vm::deleteAmcContract,
             onViewInvoice = { tx -> vm.openInvoiceModal(tx, showDualActions = false) },
             storeSyncCode = storeSyncCode,
-            onSyncProfileToStore = vm::syncCurrentUserProfileToStore
+            onSyncProfileToStore = vm::syncCurrentUserProfileToStore,
+            onDeleteOwnAccount = vm::deleteOwnAccount
         )
     }
 

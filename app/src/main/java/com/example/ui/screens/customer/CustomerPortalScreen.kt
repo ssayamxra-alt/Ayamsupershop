@@ -107,6 +107,7 @@ import com.example.data.model.TimeSlot
 import com.example.data.model.TransactionEntity
 import com.example.data.model.UnitConversionHelper
 import com.example.data.model.UserEntity
+import com.example.data.model.UserRole
 import com.example.data.model.VehicleSubType
 import com.example.ui.components.AccountMyHistoryView
 import com.example.ui.components.AmcSectionHeaderAndList
@@ -117,6 +118,7 @@ import com.example.ui.components.CategoryFilterSearchableDropdown
 import com.example.ui.components.ColdStorageBookingModuleCard
 import com.example.ui.components.CombinedInventoryLookupSuggestions
 import com.example.ui.components.CombinedInventorySearchHelper
+import com.example.ui.components.DeleteOwnAccountSectionCard
 import com.example.ui.components.DynamicUpiQrDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MeasureUnitSearchableDropdown
@@ -153,12 +155,12 @@ fun CustomerPortalScreen(
     onAddManualShopItem: (CartLineItem) -> Unit = {},
     onUpdateShopItem: (Int, CartLineItem) -> Unit,
     onRemoveShopItem: (Int) -> Unit,
-    onCheckoutShop: (String, PaymentMode, Boolean) -> Unit,
-    onDirectShopInvoiceAction: (String, PaymentMode, Boolean, PostBillActionType) -> Unit,
+    onCheckoutShop: (String, PaymentMode, Boolean, String) -> Unit,
+    onDirectShopInvoiceAction: (String, PaymentMode, Boolean, PostBillActionType, String) -> Unit,
     onAddFarmerSellItem: (CartLineItem) -> Unit,
     onUpdateFarmerSellItem: (Int, CartLineItem) -> Unit,
     onRemoveFarmerSellItem: (Int) -> Unit,
-    onSubmitFarmerSellCart: (Boolean, PaymentMode) -> Unit,
+    onSubmitFarmerSellCart: (Boolean, PaymentMode, String) -> Unit,
     onCreateBooking: (UserEntity, BookingCategory, VehicleSubType, String, String, TimeSlot, Boolean, List<CartLineItem>, String, Int) -> Unit,
     onCancelBooking: (ServiceBookingEntity) -> Unit,
     onSaveAmc: (AmcContractEntity, Boolean) -> Unit = { _, _ -> },
@@ -168,7 +170,8 @@ fun CustomerPortalScreen(
     onDeleteAmc: (String) -> Unit = {},
     onViewInvoice: (TransactionEntity) -> Unit,
     storeSyncCode: String = com.example.data.local.PreferencesManager.DEFAULT_STORE_CODE,
-    onSyncProfileToStore: (String) -> Unit = {}
+    onSyncProfileToStore: (String) -> Unit = {},
+    onDeleteOwnAccount: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
@@ -251,14 +254,19 @@ fun CustomerPortalScreen(
                         onDirectShopInvoiceAction = onDirectShopInvoiceAction,
                         onViewInvoice = onViewInvoice,
                         storeSyncCode = storeSyncCode,
-                        onSyncProfileToStore = onSyncProfileToStore
+                        onSyncProfileToStore = onSyncProfileToStore,
+                        onDeleteOwnAccount = onDeleteOwnAccount
                     )
                     1 -> FarmerSellTab(
                         lang = lang,
                         currentUser = currentUser,
                         inventory = inventory,
                         sellCart = farmerSellCart,
-                        myListings = farmerListings.filter { it.farmerId == currentUser.uniqueId },
+                        myListings = farmerListings.filter {
+                            it.farmerId == currentUser.uniqueId &&
+                                it.invoiceNo.isBlank() &&
+                                it.status != ProduceStatus.BUY_COMPLETED
+                        },
                         onAddItem = onAddFarmerSellItem,
                         onUpdateItem = onUpdateFarmerSellItem,
                         onRemoveItem = onRemoveFarmerSellItem,
@@ -268,7 +276,11 @@ fun CustomerPortalScreen(
                         lang = lang,
                         currentUser = currentUser,
                         inventory = inventory,
-                        myBookings = bookings.filter { it.customerId == currentUser.uniqueId },
+                        myBookings = bookings.filter {
+                            it.customerId == currentUser.uniqueId &&
+                                it.invoiceNo.isBlank() &&
+                                it.status != BookingStatus.COMPLETED
+                        },
                         amcContracts = amcContracts,
                         transactions = transactions,
                         onCreateBooking = onCreateBooking,
@@ -306,11 +318,12 @@ private fun ShopAndHomeDeliveryTab(
     onAddManualItem: (CartLineItem) -> Unit,
     onUpdateItem: (Int, CartLineItem) -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onCheckout: (String, PaymentMode, Boolean) -> Unit,
-    onDirectShopInvoiceAction: (String, PaymentMode, Boolean, PostBillActionType) -> Unit,
+    onCheckout: (String, PaymentMode, Boolean, String) -> Unit,
+    onDirectShopInvoiceAction: (String, PaymentMode, Boolean, PostBillActionType, String) -> Unit,
     onViewInvoice: (TransactionEntity) -> Unit,
     storeSyncCode: String = com.example.data.local.PreferencesManager.DEFAULT_STORE_CODE,
-    onSyncProfileToStore: (String) -> Unit = {}
+    onSyncProfileToStore: (String) -> Unit = {},
+    onDeleteOwnAccount: () -> Unit = {}
 ) {
     var syncCodeInput by remember(storeSyncCode) { mutableStateOf(storeSyncCode) }
     var search by remember { mutableStateOf("") }
@@ -797,7 +810,7 @@ private fun ShopAndHomeDeliveryTab(
                         Button(
                             onClick = {
                                 if (paymentMode == PaymentMode.QR_CODE) showQr = true
-                                else onCheckout(deliveryAddr, paymentMode, isHomeDelivery)
+                                else onCheckout(deliveryAddr, paymentMode, isHomeDelivery, "")
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -826,7 +839,7 @@ private fun ShopAndHomeDeliveryTab(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.PRINT_BILL)
+                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.PRINT_BILL, "")
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -839,7 +852,7 @@ private fun ShopAndHomeDeliveryTab(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.SAVE_PDF)
+                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.SAVE_PDF, "")
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -852,7 +865,7 @@ private fun ShopAndHomeDeliveryTab(
                             }
                             Button(
                                 onClick = {
-                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.SEND_WHATSAPP)
+                                    onDirectShopInvoiceAction(deliveryAddr, paymentMode, isHomeDelivery, PostBillActionType.SEND_WHATSAPP, "")
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
                                 modifier = Modifier
@@ -869,6 +882,16 @@ private fun ShopAndHomeDeliveryTab(
                 }
             }
         }
+
+        if (currentUser.role in listOf(UserRole.CUSTOMER, UserRole.FARMER)) {
+            item(key = "delete_own_account_footer") {
+                DeleteOwnAccountSectionCard(
+                    lang = lang,
+                    currentUser = currentUser,
+                    onConfirmDeleteAccount = onDeleteOwnAccount
+                )
+            }
+        }
     }
 
     if (showQr) {
@@ -879,7 +902,7 @@ private fun ShopAndHomeDeliveryTab(
             onDismiss = { showQr = false },
             onConfirmPaid = {
                 showQr = false
-                onCheckout(deliveryAddr, PaymentMode.QR_CODE, isHomeDelivery)
+                onCheckout(deliveryAddr, PaymentMode.QR_CODE, isHomeDelivery, "")
             }
         )
     }
@@ -896,7 +919,7 @@ private fun FarmerSellTab(
     onAddItem: (CartLineItem) -> Unit,
     onUpdateItem: (Int, CartLineItem) -> Unit,
     onRemoveItem: (Int) -> Unit,
-    onSubmitCart: (Boolean, PaymentMode) -> Unit
+    onSubmitCart: (Boolean, PaymentMode, String) -> Unit
 ) {
     var produceType by remember { mutableStateOf("Grains") }
     var itemName by remember { mutableStateOf("") }
@@ -1116,8 +1139,11 @@ private fun FarmerSellTab(
                             }
                         }
                         Button(
-                            onClick = { onSubmitCart(takenFromHome, paymentMode) },
-                            modifier = Modifier.fillMaxWidth()
+                            onClick = { onSubmitCart(takenFromHome, paymentMode, "") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("farmer_sell_submit_btn")
                         ) {
                             Text(S.t(lang, "Send Sell Invoice to Master Admin", "बिक्री बिल मास्टर एडमिन को भेजें"))
                         }

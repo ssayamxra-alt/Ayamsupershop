@@ -76,7 +76,15 @@ object PdfPrintShareHelper {
                 appendLine("*${S.t(lang, "RETAIL BILL (Without GSTN & GST)", "खुदरा बिल (बिना GST)")}*")
             }
             appendLine("--------------------------------")
+            val parsedReward = com.example.data.model.RewardCartSelectionHelper.parseRewardNote(tx.notes)
             appendLine("${S.t(lang, "Invoice No", "बिल क्र.")}: ${tx.invoiceNo}")
+            appendLine("${S.t(lang, "Type", "प्रकार")}: ${S.txType(lang, tx.type)}")
+            if (parsedReward.rewardOption.isNotBlank()) {
+                appendLine("${S.t(lang, "Reward Option", "रिवॉर्ड ऑप्शन")}: ${parsedReward.rewardOption}")
+            }
+            if (parsedReward.rewardItem.isNotBlank()) {
+                appendLine("${S.t(lang, "Reward Items", "रिवॉर्ड आइटम्स")}: ${parsedReward.rewardItem}")
+            }
             appendLine("${S.t(lang, "Date", "दिनांक")}: $dateStr")
             appendLine("${S.t(lang, "Party", "पार्टी")}: ${tx.partyName} (${tx.partyId})")
             appendLine("${S.t(lang, "Mobile", "मोबाइल")}: ${tx.partyMobile}")
@@ -98,8 +106,82 @@ object PdfPrintShareHelper {
             appendLine("*${S.t(lang, "Grand Total", "कुल राशि")}: ₹${"%.2f".format(tx.totalAmount)}*")
             appendLine("${S.t(lang, "Payment Mode", "भुगतान माध्यम")}: ${S.payment(lang, tx.paymentMode)}")
             appendLine("${S.t(lang, "Handled By", "बिलिंग कर्ता")}: ${tx.handledByName} (${tx.handledById})")
-            appendLine(S.t(lang, "Thank you for visiting!", "पधारने के लिए धन्यवाद!"))
+            appendLine("--------------------------------")
+            appendLine(INVOICE_FOOTER_HI_LINE_1)
+            appendLine(INVOICE_FOOTER_HI_LINE_2)
         }
+    }
+
+    const val INVOICE_FOOTER_HI_LINE_1 = "1. फिर पधारें / दोबारा खरीदारी करें"
+    const val INVOICE_FOOTER_HI_LINE_2 = "2. धन्यवाद, आपका दिन शुभ हो!"
+
+    private fun drawStyledHindiFooter(
+        canvas: android.graphics.Canvas,
+        pageWidth: Int,
+        margin: Float,
+        startY: Float,
+        scale: Float,
+        isThermal: Boolean
+    ) {
+        val centerX = pageWidth / 2f
+        val left = margin
+        val right = pageWidth - margin
+        val boxPadY = (if (isThermal) 8f else 10f) * scale
+        val textSize1 = (if (isThermal) 8.6f else 11f) * scale
+        val textSize2 = (if (isThermal) 8.6f else 11f) * scale
+        val lineGap = (if (isThermal) 14f else 18f) * scale
+        val boxHeight = boxPadY * 2f + lineGap * 2f
+
+        val bgPaint = Paint().apply {
+            color = Color.rgb(241, 248, 245)
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val borderPaint = Paint().apply {
+            color = Color.rgb(11, 93, 71)
+            style = Paint.Style.STROKE
+            strokeWidth = (if (isThermal) 1f else 1.4f) * scale
+            isAntiAlias = true
+        }
+        val innerAccentPaint = Paint().apply {
+            color = Color.rgb(11, 93, 71)
+            style = Paint.Style.STROKE
+            strokeWidth = (if (isThermal) 0.5f else 0.7f) * scale
+            alpha = 110
+            isAntiAlias = true
+        }
+        val footerPaint1 = Paint().apply {
+            color = Color.rgb(11, 93, 71)
+            textSize = textSize1
+            textAlign = Paint.Align.CENTER
+            isUnderlineText = true
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+        val footerPaint2 = Paint().apply {
+            color = Color.BLACK
+            textSize = textSize2
+            textAlign = Paint.Align.CENTER
+            isUnderlineText = true
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            isAntiAlias = true
+        }
+
+        val top = startY
+        val bottom = top + boxHeight
+        val radius = (if (isThermal) 4f else 7f) * scale
+        val rect = android.graphics.RectF(left, top, right, bottom)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
+
+        val inset = (if (isThermal) 2.5f else 4f) * scale
+        val innerRect = android.graphics.RectF(left + inset, top + inset, right - inset, bottom - inset)
+        canvas.drawRoundRect(innerRect, (radius - 1f).coerceAtLeast(1f), (radius - 1f).coerceAtLeast(1f), innerAccentPaint)
+
+        val line1Y = top + boxPadY + textSize1
+        val line2Y = line1Y + lineGap
+        canvas.drawText(INVOICE_FOOTER_HI_LINE_1, centerX, line1Y, footerPaint1)
+        canvas.drawText(INVOICE_FOOTER_HI_LINE_2, centerX, line2Y, footerPaint2)
     }
 
     fun generateInvoicePdfFile(
@@ -476,8 +558,19 @@ object PdfPrintShareHelper {
         canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
         y += step
 
+        val parsedRewardThermal = com.example.data.model.RewardCartSelectionHelper.parseRewardNote(tx.notes)
         canvas.drawText("${tx.invoiceNo} | $dateStr".take(maxChars + 4), margin, y, subBold)
         y += step
+        canvas.drawText("${S.t(lang, "Type", "प्रकार")}: ${S.txType(lang, tx.type)}".take(maxChars + 4), margin, y, textPaint)
+        y += step
+        if (parsedRewardThermal.rewardOption.isNotBlank()) {
+            canvas.drawText("${S.t(lang, "Reward Option", "रिवॉर्ड ऑप्शन")}: ${parsedRewardThermal.rewardOption}".take(maxChars + 6), margin, y, subBold)
+            y += step
+        }
+        if (parsedRewardThermal.rewardItem.isNotBlank()) {
+            canvas.drawText("${S.t(lang, "Reward Items", "रिवॉर्ड आइटम्स")}: ${parsedRewardThermal.rewardItem}".take(maxChars + 6), margin, y, subBold)
+            y += step
+        }
         canvas.drawText("${S.t(lang, "Party", "पार्टी")}: ${tx.partyName} (${tx.partyMobile})".take(maxChars + 4), margin, y, textPaint)
         y += step
         canvas.drawText("${S.t(lang, "Pay", "भुगतान")}: ${S.payment(lang, tx.paymentMode)}".take(maxChars), margin, y, textPaint)
@@ -513,6 +606,16 @@ object PdfPrintShareHelper {
             y += step
             canvas.drawText("${S.t(lang, "Printer", "प्रिंटर")}: ${settings.billPrinterName}".take(maxChars), margin, y, textPaint)
         }
+        ensureSpace(step * 4.8f)
+        y += step * 0.9f
+        drawStyledHindiFooter(
+            canvas = canvas,
+            pageWidth = pageWidth,
+            margin = margin,
+            startY = y,
+            scale = scale,
+            isThermal = true
+        )
         doc.finishPage(page)
         return doc
     }
@@ -613,10 +716,29 @@ object PdfPrintShareHelper {
         canvas.drawLine(margin, y, rightEdge, y, linePaint)
         y += rowStep * 1.1f
 
+        val parsedRewardSheet = com.example.data.model.RewardCartSelectionHelper.parseRewardNote(tx.notes)
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(tx.createdAtMillis))
         canvas.drawText("${S.t(lang, "Invoice No", "बिल क्र.")}: ${tx.invoiceNo}", margin, y, subBold)
         canvas.drawText("${S.t(lang, "Type", "प्रकार")}: ${S.txType(lang, tx.type)}", summaryX, y, textPaint)
         y += rowStep * 0.9f
+        if (parsedRewardSheet.rewardOption.isNotBlank()) {
+            canvas.drawText(
+                "${S.t(lang, "Reward Option", "रिवॉर्ड ऑप्शन")}: ${parsedRewardSheet.rewardOption}".take(46),
+                summaryX,
+                y,
+                subBold
+            )
+            y += rowStep * 0.9f
+        }
+        if (parsedRewardSheet.rewardItem.isNotBlank()) {
+            canvas.drawText(
+                "${S.t(lang, "Reward Items", "रिवॉर्ड आइटम्स")}: ${parsedRewardSheet.rewardItem}".take(46),
+                summaryX,
+                y,
+                subBold
+            )
+            y += rowStep * 0.9f
+        }
         canvas.drawText("${S.t(lang, "Date", "दिनांक")}: $dateStr", margin, y, textPaint)
         canvas.drawText("${S.t(lang, "Payment", "भुगतान")}: ${S.payment(lang, tx.paymentMode)}", summaryX, y, textPaint)
         y += rowStep
@@ -668,6 +790,16 @@ object PdfPrintShareHelper {
             y += rowStep * 0.9f
             canvas.drawText("${S.t(lang, "Notes", "विवरण")}: ${tx.notes.take(75)}", margin, y, textPaint)
         }
+        ensureSpace(rowStep * 4.8f)
+        y += rowStep * 1.0f
+        drawStyledHindiFooter(
+            canvas = canvas,
+            pageWidth = pageWidth,
+            margin = margin,
+            startY = y,
+            scale = scale,
+            isThermal = false
+        )
         doc.finishPage(page)
         return doc
     }
@@ -1068,6 +1200,13 @@ object PdfPrintShareHelper {
                         if (contract.isAmcVoidedByMissedRoutine) " (2 से अधिक चूक — सर्विस चार्ज व पार्ट्स बिल लागू)" else ""
                 ),
                 boldPaint,
+                3f * scale
+            )
+        }
+        if (contract.notes.isNotBlank()) {
+            drawWrapped(
+                "${S.t(lang, "Notes", "टिप्पणी")}: ${contract.notes}",
+                bodyPaint,
                 3f * scale
             )
         }
